@@ -19,11 +19,16 @@ docker network prune --force --filter "until={{ docker_prune_until }}"
 {% endif %}
 
 {% if docker_prune_images | bool %}
-log "Pruning unused images older than {{ docker_prune_until }}"
-docker image prune --all --force --filter "until={{ docker_prune_until }}"
+log "Pruning unused images older than {{ docker_prune_until }}, except those labelled lab.keep=true"
+# The lab's sealed experiment images carry this label and are used only while a job runs, so
+# Docker counts them "unused". An unlabelled image is still removed. (29 Nov 2026 RCA.)
+docker image prune --all --force --filter "until={{ docker_prune_until }}" --filter "label!=lab.keep=true"
 {% endif %}
 
 {% if docker_prune_build_cache | bool %}
+# `docker builder prune` removes build cache only, never an image, and has no label filter, so
+# the lab.keep exemption does not apply to it. There is no `docker system prune` here: it would
+# remove images too, so add it only with the same label filter.
 log "Pruning build cache older than {{ docker_prune_until }}"
 docker builder prune --all --force --filter "until={{ docker_prune_until }}"
 {% endif %}
