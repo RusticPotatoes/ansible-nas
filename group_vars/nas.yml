@@ -253,6 +253,9 @@ pihole_rev_servers:
   - "true,{{ ansible_default_ipv4.network }}/{{ ansible_default_ipv4.prefix }},{{ ansible_default_ipv4.gateway }},home"
 wireguard_enabled: true
 watchtower_enabled: true
+# The model server is updated only in its own weekly window (Sunday 08:40 UTC, a run-once
+# Watchtower started by a user timer on the NAS), never by the nightly run.
+watchtower_disable_containers: ["ollama"]
 
 # The house's vault beside the Endora node (Endora ADR 0127): Endora initialises it and
 # unlocks it with the owner's passkey.
