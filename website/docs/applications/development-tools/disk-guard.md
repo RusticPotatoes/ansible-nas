@@ -5,7 +5,8 @@ up after the agents. `t3.yml` installs it on every machine in the `t3` group: a 
 hourly systemd user timer that
 
 - **caps build output**: cargo `target` folders (only those holding cargo's `CACHEDIR.TAG`)
-  under `disk_guard_roots` are deleted once unused for `disk_guard_target_max_age_days`, then the
+  under `disk_guard_roots`, and build folders of any name directly inside `disk_guard_cargo_dirs`
+  (where `CARGO_TARGET_DIR` points, e.g. `/mnt/scratch/cargo/<worktree>`), are deleted once unused for `disk_guard_target_max_age_days`, then the
   least recently used go until their total is under `disk_guard_target_cap_mb`. A folder
   written to in the last `disk_guard_active_minutes` is never touched. Machines in the
   `builders` group keep up to 60 GB for 3 days; any other machine is not for building, so 2 GB
