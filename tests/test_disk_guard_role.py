@@ -114,6 +114,40 @@ class TheScript(unittest.TestCase):
         self.run_guard(DISK_GUARD_TARGET_CAP_MB="0")
         self.assertTrue(far.exists())
 
+    def test_build_output_moved_to_a_cargo_folder_is_capped_too(self):
+        # Today's NAS layout (9 Dec 2026): cargo writes to /mnt/scratch/cargo/<worktree name>
+        # (CARGO_TARGET_DIR), so the folder is not named `target` and sits outside the roots;
+        # the worktree only holds a `target` link to it.
+        cargo = self.dir / "scratch" / "cargo"
+        old = make_target(cargo, "ignored", 10, age_days=5)
+        old_moved = old.parent.parent / "t3-old-worktree"
+        old.rename(old_moved)
+        old.parent.rmdir()
+        recent = make_target(cargo, "ignored2", 10, age_days=1)
+        recent_moved = recent.parent.parent / "t3-recent-worktree"
+        recent.rename(recent_moved)
+        recent.parent.rmdir()
+        (self.root / "t3-old-worktree").mkdir()
+        (self.root / "t3-old-worktree" / "target").symlink_to(old_moved)
+        self.run_guard(DISK_GUARD_CARGO_DIRS=str(cargo))
+        self.assertFalse(old_moved.exists(), "old build output on scratch was kept")
+        self.assertTrue(recent_moved.exists())
+
+    def test_a_cargo_folder_child_without_the_cargo_tag_is_not_touched(self):
+        cargo = self.dir / "scratch" / "cargo"
+        stray = cargo / "notes"
+        stray.mkdir(parents=True)
+        (stray / "file").write_text("x")
+        when = time.time() - 30 * DAY
+        os.utime(stray / "file", (when, when))
+        self.run_guard(DISK_GUARD_CARGO_DIRS=str(cargo), DISK_GUARD_TARGET_CAP_MB="0")
+        self.assertTrue(stray.exists())
+
+    def test_a_mount_that_is_not_mounted_is_skipped_not_fatal(self):
+        out = self.run_guard(DISK_GUARD_MOUNTS="/ " + str(self.dir / "not-mounted"),
+                             DISK_GUARD_FAKE_USE_PERCENT="").stdout
+        self.assertIn("not mounted", out)
+
     def test_old_logs_are_deleted_and_new_ones_kept(self):
         old, new = self.logs / "old.log", self.logs / "new.log"
         old.write_text("a")
@@ -167,6 +201,12 @@ class TheRole(unittest.TestCase):
         grow = [t for t in self.tasks if "community.general.lvol" in t][0]
         self.assertFalse(grow["community.general.lvol"]["shrink"])
         self.assertTrue(grow["community.general.lvol"]["resizefs"])
+
+    def test_the_scratch_ssd_build_output_is_watched(self):
+        self.assertIn("/mnt/scratch/cargo", self.defaults["disk_guard_cargo_dirs"])
+        self.assertIn("/mnt/scratch", self.defaults["disk_guard_mounts"])
+        template = (ROLE / "templates" / "disk-guard.env.j2").read_text()
+        self.assertIn("DISK_GUARD_CARGO_DIRS=", template)
 
     def test_the_ntfy_topic_comes_from_the_environment_not_a_file(self):
         self.assertIn("lookup('env'", self.defaults["disk_guard_ntfy_topic"])

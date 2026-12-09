@@ -3,9 +3,11 @@
 
 Run hourly by a systemd user timer (disk_guard role). Settings come from the environment
 (DISK_GUARD_*, written by the role to an EnvironmentFile). It only ever deletes:
-  - cargo `target` folders (holding cargo's CACHEDIR.TAG) under DISK_GUARD_ROOTS that nothing
-    has written to for DISK_GUARD_ACTIVE_MINUTES, first the stale ones, then the least recently
-    used until their total is under the cap;
+  - cargo `target` folders (holding cargo's CACHEDIR.TAG) under DISK_GUARD_ROOTS, and cargo
+    build folders of any name directly inside DISK_GUARD_CARGO_DIRS (where CARGO_TARGET_DIR
+    points, e.g. /mnt/scratch/cargo/<worktree>), that nothing has written to for
+    DISK_GUARD_ACTIVE_MINUTES, first the stale ones, then the least recently used until their
+    total is under the cap;
   - files older than DISK_GUARD_LOG_MAX_AGE_DAYS under DISK_GUARD_LOG_DIRS.
 """
 
@@ -30,12 +32,16 @@ def paths(name):
     return [Path(os.path.expanduser(p)) for p in env(name).split() if p]
 
 
-def is_cargo_target(folder):
+def has_cargo_tag(folder):
     tag = folder / "CACHEDIR.TAG"
     try:
-        return folder.name == "target" and tag.read_text(errors="ignore").startswith(CARGO_SIGNATURE)
+        return tag.read_text(errors="ignore").startswith(CARGO_SIGNATURE)
     except OSError:
         return False
+
+
+def is_cargo_target(folder):
+    return folder.name == "target" and has_cargo_tag(folder)
 
 
 def find_targets(roots):
@@ -50,6 +56,18 @@ def find_targets(roots):
                 dirnames[:] = []  # never descend into build output
             else:
                 dirnames[:] = [d for d in dirnames if d != ".git"]
+    return found
+
+
+def find_moved_targets(cargo_dirs):
+    """Build folders CARGO_TARGET_DIR put directly inside a cargo folder, whatever their name."""
+    found = []
+    for folder in cargo_dirs:
+        if not folder.is_dir():
+            continue
+        for child in sorted(folder.iterdir()):
+            if child.is_dir() and not child.is_symlink() and has_cargo_tag(child):
+                found.append(child)
     return found
 
 
@@ -77,7 +95,7 @@ def prune_targets(report):
     max_age_s = float(env("TARGET_MAX_AGE_DAYS", "3")) * DAY
     cap = float(env("TARGET_CAP_MB", "61440")) * 1024 * 1024
     kept = []
-    for folder in find_targets(paths("ROOTS")):
+    for folder in find_targets(paths("ROOTS")) + find_moved_targets(paths("CARGO_DIRS")):
         newest, size = newest_and_size(folder)
         if now - newest < active_s:
             kept.append((newest, size, folder, True))
@@ -157,6 +175,9 @@ def check_disks(report):
     host = os.environ.get("HOSTNAME") or socket.gethostname()
     full = []
     for mount in env("MOUNTS", "/").split():
+        if not os.path.ismount(mount):
+            report.append(f"{mount} not mounted, skipped")
+            continue
         pct = use_percent(mount)
         report.append(f"{mount} {pct}% used")
         if pct >= limit:

@@ -11,6 +11,12 @@ disk_guard_roots:
   - "~/.t3/worktrees"
 disk_guard_active_minutes: 30
 
+# Folders CARGO_TARGET_DIR points into (one build folder per worktree, any name, with cargo's
+# CACHEDIR.TAG). Same cap and ages as the roots; a folder that does not exist is skipped. The
+# NAS sends build output to its scratch SSD here (9 Dec 2026).
+disk_guard_cargo_dirs:
+  - /mnt/scratch/cargo
+
 # Build machines (the `builders` group) keep up to 60 GB of build output, unused for 3 days at
 # most. Every other machine is not for building: 2 GB, and a day.
 disk_guard_target_cap_mb: "{{ 61440 if 'builders' in group_names else 2048 }}"
@@ -23,9 +29,11 @@ disk_guard_log_max_age_days: 30
 
 # Alert when a disk reaches this use: in the journal always, and on ntfy when a topic is set.
 # The topic is read from the environment of whoever runs the playbook (export
-# DISK_GUARD_NTFY_TOPIC first), so it is never written into a tracked file.
+# DISK_GUARD_NTFY_TOPIC first), so it is never written into a tracked file. A listed mount that
+# is not mounted on a machine is skipped.
 disk_guard_mounts:
   - /
+  - /mnt/scratch
 disk_guard_alert_percent: 80
 disk_guard_alert_every_hours: 6
 disk_guard_ntfy_server: https://ntfy.sh
