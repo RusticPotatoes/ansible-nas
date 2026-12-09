@@ -15,6 +15,7 @@ Run hourly by a systemd user timer (disk_guard role). Settings come from the env
     checking an entry keeps it. DISK_GUARD_DRY_RUN=1 only lists what it would delete.
 """
 
+import math
 import os
 import shutil
 import socket
@@ -127,8 +128,9 @@ def prune_targets(report):
 
 
 def paths_in_use():
-    """Every path a process has open (files, mapped files) or works in, as far as /proc shows."""
-    used = set()
+    """Every path a process has open (files, mapped files) or works in, as far as /proc shows,
+    and how many processes could not be read (another user's: the age limit still guards them)."""
+    used, unreadable = set(), 0
     for pid in os.listdir("/proc"):
         if not pid.isdigit():
             continue
@@ -136,8 +138,10 @@ def paths_in_use():
         links = [f"{base}/cwd", f"{base}/root"]
         try:
             links += [f"{base}/fd/{fd}" for fd in os.listdir(f"{base}/fd")]
+        except PermissionError:
+            unreadable += 1
         except OSError:
-            pass  # gone, or another user's process
+            pass  # gone
         for link in links:
             try:
                 used.add(os.readlink(link))
@@ -151,12 +155,23 @@ def paths_in_use():
                         used.add(parts[5].rstrip("\n").removesuffix(" (deleted)"))
         except OSError:
             pass
-    return used
+    return used, unreadable
 
 
-def newest_entry(path):
-    """The newest modification time of `path` and everything under it; raises on any error."""
-    newest = path.lstat().st_mtime
+class Keep(Exception):
+    """An entry that must stay, with the reason."""
+
+
+def newest_entry(path, cutoff):
+    """The newest modification or change time of `path` and everything under it, stopping early
+    once one is newer than `cutoff`. Raises Keep for a git checkout anywhere inside and on any
+    error reading the tree."""
+
+    def newest_of(p):
+        st = os.lstat(p)
+        return max(st.st_mtime, st.st_ctime)
+
+    newest = newest_of(path)
     if not path.is_dir() or path.is_symlink():
         return newest
 
@@ -165,50 +180,80 @@ def newest_entry(path):
 
     for dirpath, dirnames, filenames in os.walk(path, onerror=fail):
         for name in dirnames + filenames:
-            newest = max(newest, os.lstat(os.path.join(dirpath, name)).st_mtime)
+            if name == ".git":
+                raise Keep(f"git checkout at {os.path.join(dirpath, name)}")
+            newest = max(newest, newest_of(os.path.join(dirpath, name)))
+            if newest > cutoff:
+                return newest
     return newest
 
 
-def stale_dirs():
+def stale_dirs(report):
+    """(folder, hours) pairs from DISK_GUARD_STALE_DIRS; a malformed item is skipped."""
     for item in env("STALE_DIRS").split():
         folder, _, hours = item.rpartition(":")
-        yield Path(os.path.expanduser(folder)), float(hours)
+        try:
+            hours = float(hours)
+        except ValueError:
+            hours = math.nan
+        if not folder.startswith(("/", "~")) or not math.isfinite(hours) or hours <= 0:
+            report.append(f"skipped stale setting {item!r} (needs /absolute/path:hours above 0)")
+            continue
+        yield Path(os.path.realpath(os.path.expanduser(folder))), hours
+
+
+def in_use_by(entry):
+    used, unreadable = paths_in_use()
+    inside = str(entry) + os.sep
+    return next((u for u in used if u == str(entry) or u.startswith(inside)), None), unreadable
+
+
+def prune_entry(entry, hours, dry, now):
+    """Judge and maybe delete one entry; raises Keep or any error to keep it."""
+    if entry.name.startswith(("_", ".")) or entry.is_symlink():
+        return
+    if os.path.ismount(entry):
+        raise Keep("a mount point")
+    if os.path.lexists(entry / ".git"):
+        return
+    cutoff = now - hours * 3600
+    newest = newest_entry(entry, cutoff)
+    if newest > cutoff:
+        return
+    user, unreadable = in_use_by(entry)
+    if user:
+        raise Keep(f"in use: {user}")
+    idle = f"idle {(now - newest) / 3600:.0f} h, limit {hours:g} h"
+    if unreadable:
+        idle += f", {unreadable} other users' processes not checked"
+    if dry:
+        print(f"disk-guard: would delete {entry} ({idle})")
+        return
+    try:
+        if entry.is_dir():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    except OSError as e:
+        state = "partly deleted" if os.path.lexists(entry) else "deleted"
+        raise Keep(f"{state}, then failed: {e}") from e
+    print(f"disk-guard: deleted {entry} ({idle})")
 
 
 def prune_stale(report):
     """Delete idle entries inside the stale folders; on any doubt or error, keep the entry."""
     dry = env("DRY_RUN") == "1"
-    now = time.time()
-    in_use = None
-    for folder, hours in stale_dirs():
-        if not folder.is_dir():
+    for folder, hours in stale_dirs(report):
+        try:
+            entries = sorted(folder.iterdir()) if folder.is_dir() else []
+        except OSError as e:
+            report.append(f"skipped {folder} ({e})")
             continue
-        for entry in sorted(folder.iterdir()):
-            if entry.name.startswith(("_", ".")) or entry.is_symlink():
-                continue
+        for entry in entries:
             try:
-                if (entry / ".git").exists():
-                    continue
-                idle_h = (now - newest_entry(entry)) / 3600
-                if idle_h <= hours:
-                    continue
-                if in_use is None:
-                    in_use = paths_in_use()
-                inside = str(entry) + os.sep
-                user = next((u for u in in_use if u == str(entry) or u.startswith(inside)), None)
-                if user:
-                    print(f"disk-guard: kept {entry} (in use: {user})")
-                    continue
-                if dry:
-                    print(f"disk-guard: would delete {entry} (idle {idle_h:.0f} h, limit {hours:g} h)")
-                    continue
-                if entry.is_dir():
-                    shutil.rmtree(entry)
-                else:
-                    entry.unlink()
-                print(f"disk-guard: deleted {entry} (idle {idle_h:.0f} h, limit {hours:g} h)")
+                prune_entry(entry, hours, dry, float(env("FAKE_NOW") or time.time()))
             except Exception as e:  # fail safe: an entry we cannot judge stays
-                print(f"disk-guard: kept {entry} (error: {e})")
+                print(f"disk-guard: kept {entry} ({e})")
 
 
 def prune_logs(report):
@@ -287,7 +332,10 @@ def main():
     report = []
     prune_targets(report)
     prune_logs(report)
-    prune_stale(report)
+    try:
+        prune_stale(report)
+    except Exception as e:  # never let cleanup stop the disk check and alert
+        report.append(f"stale cleanup failed: {e}")
     check_disks(report)
     print("disk-guard: " + "; ".join(report))
     return 0

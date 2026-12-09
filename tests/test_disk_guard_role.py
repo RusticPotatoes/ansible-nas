@@ -55,7 +55,7 @@ class TheScript(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_guard(self, use_percent=50, **env):
+    def run_guard(self, use_percent=50, cwd=None, **env):
         base = {
             "PATH": os.environ["PATH"],
             "DISK_GUARD_ROOTS": str(self.root),
@@ -76,7 +76,8 @@ class TheScript(unittest.TestCase):
         }
         base.update(env)
         return subprocess.run(
-            ["python3", str(SCRIPT)], env=base, capture_output=True, text=True, check=True
+            ["python3", str(SCRIPT)], env=base, capture_output=True, text=True, check=True,
+            cwd=cwd or self.dir,
         )
 
     def test_old_build_output_is_deleted_and_recent_output_kept(self):
@@ -167,10 +168,14 @@ class TheScript(unittest.TestCase):
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("x")
-        when = time.time() - hours * 3600
+        when = self.fake_now - hours * 3600
         for entry in [*path.rglob("*"), path] if folder else [path]:
             os.utime(entry, (when, when))
         return path
+
+    # Change times cannot be set, so the guard is run a long time "in the future" and
+    # make_aged dates entries relative to that: real change times then look old.
+    fake_now = time.time() + 1000 * 3600
 
     def run_stale(self, **env):
         builds = self.dir / "scratch" / "builds"
@@ -178,6 +183,7 @@ class TheScript(unittest.TestCase):
         builds.mkdir(parents=True, exist_ok=True)
         tmp.mkdir(parents=True, exist_ok=True)
         env.setdefault("DISK_GUARD_STALE_DIRS", f"{builds}:24 {tmp}:6")
+        env.setdefault("DISK_GUARD_FAKE_NOW", str(self.fake_now))
         return self.run_guard(**env).stdout
 
     def test_an_idle_build_folder_is_deleted_with_a_line_naming_it(self):
@@ -190,6 +196,7 @@ class TheScript(unittest.TestCase):
         recent = self.make_aged(self.dir / "scratch" / "builds" / "recent", hours=2)
         old_dir_new_file = self.make_aged(self.dir / "scratch" / "builds" / "mixed", hours=30)
         (old_dir_new_file / "sub" / "fresh").write_text("written now")
+        os.utime(old_dir_new_file / "sub" / "fresh", (self.fake_now, self.fake_now))
         self.run_stale()
         self.assertTrue(recent.exists())
         self.assertTrue(old_dir_new_file.exists(), "newest file decides, not the folder's own time")
@@ -218,13 +225,13 @@ class TheScript(unittest.TestCase):
         link = self.dir / "linked-builds"
         link.symlink_to(real)
         with open(busy / "sub" / "out.bin", "rb"):
-            self.run_guard(DISK_GUARD_STALE_DIRS=f"{link}:24")
+            self.run_stale(DISK_GUARD_STALE_DIRS=f"{link}:24")
         self.assertTrue(busy.exists())
 
     def test_a_nested_git_checkout_is_never_deleted(self):
         job = self.make_aged(self.dir / "scratch" / "builds" / "job", hours=300)
         (job / "sub" / ".git").mkdir()
-        when = time.time() - 300 * 3600
+        when = self.fake_now - 300 * 3600
         for entry in [job / "sub" / ".git", job / "sub", job]:
             os.utime(entry, (when, when))
         self.run_stale()
@@ -232,14 +239,18 @@ class TheScript(unittest.TestCase):
 
     def test_old_files_copied_in_just_now_count_as_new(self):
         # cp -a / rsync -a / tar x keep old modification times; the change time is now.
-        copied = self.make_aged(self.dir / "scratch" / "builds" / "copied", hours=300)
-        os.chmod(copied / "sub" / "out.bin", 0o644)  # sets the change time to now
-        self.run_stale()
+        copied = self.make_aged(self.dir / "scratch" / "builds" / "copied", hours=0)
+        when = time.time() - 300 * 3600
+        for entry in [*copied.rglob("*"), copied]:
+            os.utime(entry, (when, when))  # old times, as a copy keeps them; change time is now
+        self.run_stale(DISK_GUARD_FAKE_NOW=str(time.time() + 3600))
         self.assertTrue(copied.exists())
 
     def test_bad_stale_settings_are_skipped_and_the_alert_still_runs(self):
+        empty = self.dir / "cwd"
+        empty.mkdir()
         for bad in ["/x", "/x:abc", "/x:nan", "relative:24", ":24", "/x:0"]:
-            out = self.run_guard(use_percent=95, DISK_GUARD_STALE_DIRS=bad).stdout
+            out = self.run_guard(use_percent=95, DISK_GUARD_STALE_DIRS=bad, cwd=empty).stdout
             self.assertIn("95%", out, bad)
             self.assertIn("skipped", out, bad)
 
@@ -292,7 +303,7 @@ class TheScript(unittest.TestCase):
         checkout = self.make_aged(builds / "worktree", hours=300)
         (checkout / ".git").write_text("gitdir: elsewhere\n")
         kept = self.make_aged(builds / "_kept-receipts", hours=300)
-        when = time.time() - 300 * 3600
+        when = self.fake_now - 300 * 3600
         for entry in [checkout / ".git", checkout]:
             os.utime(entry, (when, when))
         self.run_stale()
