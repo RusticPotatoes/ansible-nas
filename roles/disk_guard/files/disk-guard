@@ -18,6 +18,7 @@ When a watched mount is over its threshold it also speaks one short line through
 `disk-guard --say "line"` speaks one line the same way, for a unit that reports a failure.
 """
 
+import hashlib
 import math
 import os
 import shlex
@@ -340,7 +341,9 @@ def say_alert(mount, pct, report):
     if not env("ANNOUNCE_COMMAND"):
         return
     name = "the root disk" if mount.rstrip("/") == "" else mount
-    slug = mount.strip("/").replace("/", "-") or "root"
+    # Readable, and unique per mount path ("/" and "/root", "/a-b" and "/a/b" must not share).
+    digest = hashlib.sha1(mount.encode()).hexdigest()[:8]
+    slug = f"{mount.strip('/').replace('/', '-') or 'root'}-{digest}"
     try:
         state = Path(os.path.expanduser(env("STATE", "~/.local/state/disk-guard")))
         state.mkdir(parents=True, exist_ok=True)
@@ -379,8 +382,8 @@ def main():
     if sys.argv[1:2] == ["--say"]:
         # One spoken line, for a unit that reports a failure (the backup alert); never fails.
         report = []
-        say(" ".join(sys.argv[2:]), report)
-        print("disk-guard: " + "; ".join(report or ["spoken"]))
+        spoken = say(" ".join(sys.argv[2:]), report)
+        print("disk-guard: " + "; ".join(report or ["spoken" if spoken else "no announcer set, nothing spoken"]))
         return 0
     report = []
     prune_targets(report)
