@@ -386,11 +386,11 @@ class TheScript(unittest.TestCase):
         self.assertEqual(calls[0][0], "Disk alert: the root disk is at 85 percent.")
         self.assertIn("--source", calls[0])
 
-    def test_a_named_mount_is_spoken_by_its_path(self):
+    def test_a_named_mount_is_spoken_by_its_last_folder_name_not_its_path(self):
         fake = self.fake_announcer()
         self.run_guard(use_percent=91, DISK_GUARD_ANNOUNCE_COMMAND=str(fake),
                        DISK_GUARD_MOUNTS="/proc")
-        self.assertEqual(self.announced()[0][0], "Disk alert: /proc is at 91 percent.")
+        self.assertEqual(self.announced()[0][0], "Disk alert: the proc disk is at 91 percent.")
 
     def test_a_second_alert_for_the_same_mount_within_the_interval_is_not_spoken(self):
         fake = self.fake_announcer()
@@ -415,7 +415,7 @@ class TheScript(unittest.TestCase):
                        DISK_GUARD_MOUNTS="/ /proc")
         spoken = [c[0] for c in self.announced()]
         self.assertEqual(len(spoken), 2, spoken)
-        self.assertIn("Disk alert: /proc is at 85 percent.", spoken)
+        self.assertIn("Disk alert: the proc disk is at 85 percent.", spoken)
 
     def test_mounts_whose_names_look_alike_do_not_share_an_interval(self):
         # "/" and "/root", "/mnt/a-b" and "/mnt/a/b" would collide on a name made only of slashes
@@ -442,6 +442,15 @@ class TheScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertNotIn("spoken", result.stdout.replace("nothing spoken", ""))
         self.assertIn("nothing spoken", result.stdout)
+
+    def test_the_spoken_line_has_no_path_because_the_announcer_turns_paths_into_a_file(self):
+        # The announcer's safety filter replaces a path with "a file", which says nothing.
+        loader = importlib.machinery.SourceFileLoader("disk_guard_spoken_name", str(SCRIPT))
+        module = types.ModuleType(loader.name)
+        loader.exec_module(module)
+        for mount, said in (("/", "the root disk"), ("/mnt/scratch", "the scratch disk"),
+                            ("/mnt/big_data-2/", "the big data 2 disk"), ("/srv", "the srv disk")):
+            self.assertEqual(module.spoken_name(mount), said)
 
     def test_nothing_is_spoken_below_the_threshold(self):
         fake = self.fake_announcer()
