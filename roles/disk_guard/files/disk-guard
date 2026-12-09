@@ -13,10 +13,14 @@ Run hourly by a systemd user timer (disk_guard role). Settings come from the env
     whose newest file is older than its hours, unless a process has a file open or works inside
     it, it holds a git checkout (.git), or its name starts with "_" or ".". Any error while
     checking an entry keeps it. DISK_GUARD_DRY_RUN=1 only lists what it would delete.
+When a watched mount is over its threshold it also speaks one short line through the announcer
+(DISK_GUARD_ANNOUNCE_COMMAND), at most once per mount per DISK_GUARD_ALERT_EVERY_HOURS.
+`disk-guard --say "line"` speaks one line the same way, for a unit that reports a failure.
 """
 
 import math
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -310,6 +314,48 @@ def alert(message, report):
         report.append(f"alert failed: {e}")
 
 
+def say(text, report):
+    """Speak one short line through the announcer (DISK_GUARD_ANNOUNCE_COMMAND); True if spoken.
+
+    The command is run without a shell, with the line and `--source disk-guard` added. An unset,
+    missing, failing or hung announcer is reported and never raises, so it cannot break a run.
+    """
+    command = env("ANNOUNCE_COMMAND")
+    if not command:
+        return False
+    try:
+        argv = shlex.split(command) + [text, "--source", "disk-guard"]
+        timeout = float(env("ANNOUNCE_TIMEOUT_SECONDS", "15"))
+        done = subprocess.run(argv, capture_output=True, timeout=timeout)
+        if done.returncode != 0:
+            raise OSError(f"announcer exited {done.returncode}")
+    except Exception as e:  # any failure: the guard run goes on
+        report.append(f"speech failed: {type(e).__name__}: {e}")
+        return False
+    return True
+
+
+def say_alert(mount, pct, report):
+    """Speak one alert line for a mount, at most once every ALERT_EVERY_HOURS per mount."""
+    if not env("ANNOUNCE_COMMAND"):
+        return
+    name = "the root disk" if mount.rstrip("/") == "" else mount
+    slug = mount.strip("/").replace("/", "-") or "root"
+    try:
+        state = Path(os.path.expanduser(env("STATE", "~/.local/state/disk-guard")))
+        state.mkdir(parents=True, exist_ok=True)
+        stamp = state / f"announced-{slug}"
+        every = float(env("ALERT_EVERY_HOURS", "6")) * 3600
+        if stamp.exists() and time.time() - stamp.stat().st_mtime < every:
+            report.append(f"{mount} spoken alert already sent within the interval")
+            return
+        if say(f"Disk alert: {name} is at {pct} percent.", report):
+            stamp.touch()
+            report.append(f"{mount} spoken alert sent")
+    except Exception as e:  # a state folder problem must not break the run either
+        report.append(f"speech failed: {type(e).__name__}: {e}")
+
+
 def check_disks(report):
     limit = int(env("ALERT_PERCENT", "80"))
     host = os.environ.get("HOSTNAME") or socket.gethostname()
@@ -322,6 +368,7 @@ def check_disks(report):
         report.append(f"{mount} {pct}% used")
         if pct >= limit:
             full.append(f"{mount} at {pct}%")
+            say_alert(mount, pct, report)
     if full:
         message = f"{host}: {', '.join(full)} (alert at {limit}%). Disk guard pruned what it may."
         report.append("WARNING " + message)
@@ -329,6 +376,12 @@ def check_disks(report):
 
 
 def main():
+    if sys.argv[1:2] == ["--say"]:
+        # One spoken line, for a unit that reports a failure (the backup alert); never fails.
+        report = []
+        say(" ".join(sys.argv[2:]), report)
+        print("disk-guard: " + "; ".join(report or ["spoken"]))
+        return 0
     report = []
     prune_targets(report)
     prune_logs(report)
