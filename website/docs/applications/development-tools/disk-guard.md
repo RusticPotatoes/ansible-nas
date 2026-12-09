@@ -24,7 +24,13 @@ hourly systemd user timer that
   (T3's provider logs by default);
 - **alerts early**: when a disk in `disk_guard_mounts` reaches `disk_guard_alert_percent` (80%),
   it says so in the journal and, if a topic is set, on [ntfy](https://ntfy.sh), at most once
-  every `disk_guard_alert_every_hours`.
+  every `disk_guard_alert_every_hours`. If `disk_guard_announce_command` is set, it also speaks
+  one short line ("Disk alert: /mnt/scratch is at 85 percent.") through that command, at most
+  once per mount every `disk_guard_alert_every_hours`. The line is added as the command's first
+  argument, then `--source disk-guard`; the command is run without a shell. A command that is
+  missing, failing or slow is noted in the journal and never breaks the run (a line that was
+  not spoken is tried again next hour). `disk-guard --say "line"` speaks one line the same way,
+  for a unit that reports a failure.
 
 Docker's own build cache is capped separately, on build machines, by `build_host_build_cache_keep`.
 
@@ -34,6 +40,7 @@ From the laptop, with the ntfy topic in the environment (it is never written to 
 
 ```sh
 export DISK_GUARD_NTFY_TOPIC=<your-topic>
+export DISK_GUARD_ANNOUNCE_COMMAND="<path to a command that speaks a line>"  # optional
 make t3 EXTRA="-K --tags disk_guard"
 ```
 

@@ -49,6 +49,13 @@ disk_guard_alert_percent: 80
 disk_guard_alert_every_hours: 6
 disk_guard_ntfy_server: https://ntfy.sh
 disk_guard_ntfy_topic: "{{ lookup('env', 'DISK_GUARD_NTFY_TOPIC') }}"
+# A spoken line as well: the command that says a short line out loud (the line is added as its
+# first argument, then `--source disk-guard`), at most once per mount per
+# disk_guard_alert_every_hours. Empty (the default) speaks nothing. It is read from the
+# environment of whoever runs the playbook (export DISK_GUARD_ANNOUNCE_COMMAND first), as the
+# command's path is machine-specific. An announcer that is missing, failing or slow never breaks
+# a guard run.
+disk_guard_announce_command: "{{ lookup('env', 'DISK_GUARD_ANNOUNCE_COMMAND') }}"
 
 # Grow the root logical volume to this size (e.g. "200g") when set; never shrinks it. Ubuntu's
 # installer often leaves much of the disk unallocated in the volume group.
