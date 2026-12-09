@@ -259,12 +259,16 @@ class TheScript(unittest.TestCase):
             self.skipTest("root reads every folder")
         locked = self.dir / "locked-builds"
         locked.mkdir()
+        idle = self.make_aged(self.dir / "scratch" / "builds" / "idle", hours=30)
         locked.chmod(0)
         try:
-            out = self.run_guard(use_percent=95, DISK_GUARD_STALE_DIRS=f"{locked}:24").stdout
+            out = self.run_stale(
+                use_percent=95,
+                DISK_GUARD_STALE_DIRS=f"{locked}:24 {self.dir / 'scratch' / 'builds'}:24")
         finally:
             locked.chmod(0o755)
         self.assertIn("95%", out)
+        self.assertFalse(idle.exists(), "one unreadable folder stopped the others")
 
     def test_dry_run_only_lists(self):
         idle = self.make_aged(self.dir / "scratch" / "builds" / "idle", hours=30)
