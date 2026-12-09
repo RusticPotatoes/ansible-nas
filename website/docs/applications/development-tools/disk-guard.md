@@ -6,11 +6,18 @@ hourly systemd user timer that
 
 - **caps build output**: cargo `target` folders (only those holding cargo's `CACHEDIR.TAG`)
   under `disk_guard_roots`, and build folders of any name directly inside `disk_guard_cargo_dirs`
-  (where `CARGO_TARGET_DIR` points, e.g. `/mnt/scratch/cargo/<worktree>`), are deleted once unused for `disk_guard_target_max_age_days`, then the
+  (where `CARGO_TARGET_DIR` points, e.g. `/mnt/scratch/cargo/<worktree>`; marked by the tag or
+  by cargo's `.rustc_info.json`), are deleted once unused for `disk_guard_target_max_age_days`, then the
   least recently used go until their total is under `disk_guard_target_cap_mb`. A folder
   written to in the last `disk_guard_active_minutes` is never touched. Machines in the
   `builders` group keep up to 60 GB for 3 days; any other machine is not for building, so 2 GB
   for a day;
+- **cleans build scratch**: an entry directly inside a `disk_guard_stale_dirs` folder
+  (`/mnt/scratch/builds` after 24 h, `/mnt/scratch/tmp` after 6 h) is deleted once its newest
+  file is older than its `max_age_hours`, with one journal line per path. It is kept when a
+  process has a file open or works inside it, when it holds a git checkout (`.git`), when its
+  name starts with `_` or `.` (e.g. `_kept-receipts`), or on any error while checking it. Run
+  the script by hand with `DISK_GUARD_DRY_RUN=1` to only list what it would delete;
 - **prunes old logs**: files older than `disk_guard_log_max_age_days` under `disk_guard_log_dirs`
   (T3's provider logs by default);
 - **alerts early**: when a disk in `disk_guard_mounts` reaches `disk_guard_alert_percent` (80%),
