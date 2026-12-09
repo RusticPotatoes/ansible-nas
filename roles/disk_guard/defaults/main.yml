@@ -22,6 +22,17 @@ disk_guard_cargo_dirs:
 disk_guard_target_cap_mb: "{{ 61440 if 'builders' in group_names else 2048 }}"
 disk_guard_target_max_age_days: "{{ 3 if 'builders' in group_names else 1 }}"
 
+# Build scratch: an entry directly inside one of these folders is deleted once its newest file
+# is older than max_age_hours, unless a process has a file open or works inside it, it holds a
+# git checkout (.git), or its name starts with "_" or "." (e.g. _kept-receipts). Any error while
+# checking keeps it. A folder that does not exist is skipped. Set DISK_GUARD_DRY_RUN=1 when
+# running the script by hand to only list what it would delete.
+disk_guard_stale_dirs:
+  - path: /mnt/scratch/builds
+    max_age_hours: 24
+  - path: /mnt/scratch/tmp
+    max_age_hours: 6
+
 # T3's provider logs older than this are deleted.
 disk_guard_log_dirs:
   - "~/.t3/userdata/logs"

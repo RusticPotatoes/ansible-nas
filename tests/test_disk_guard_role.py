@@ -55,7 +55,7 @@ class TheScript(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_guard(self, use_percent=50, **env):
+    def run_guard(self, use_percent=50, cwd=None, **env):
         base = {
             "PATH": os.environ["PATH"],
             "DISK_GUARD_ROOTS": str(self.root),
@@ -76,7 +76,8 @@ class TheScript(unittest.TestCase):
         }
         base.update(env)
         return subprocess.run(
-            ["python3", str(SCRIPT)], env=base, capture_output=True, text=True, check=True
+            ["python3", str(SCRIPT)], env=base, capture_output=True, text=True, check=True,
+            cwd=cwd or self.dir,
         )
 
     def test_old_build_output_is_deleted_and_recent_output_kept(self):
@@ -143,6 +144,182 @@ class TheScript(unittest.TestCase):
         self.run_guard(DISK_GUARD_CARGO_DIRS=str(cargo), DISK_GUARD_TARGET_CAP_MB="0")
         self.assertTrue(stray.exists())
 
+    def test_a_cargo_folder_child_cargo_made_without_its_tag_is_capped_too(self):
+        # A wrapper that creates CARGO_TARGET_DIR before cargo runs gets no CACHEDIR.TAG
+        # (cargo writes it only when it creates the folder itself); cargo's own
+        # .rustc_info.json still marks the folder as its build output.
+        cargo = self.dir / "scratch" / "cargo"
+        old = make_target(cargo, "ignored", 10, age_days=5, tag=None)
+        (old / ".rustc_info.json").write_text("{}")
+        when = time.time() - 5 * DAY
+        os.utime(old / ".rustc_info.json", (when, when))
+        os.utime(old, (when, when))
+        moved = cargo / "t3-untagged-worktree"
+        old.rename(moved)
+        old.parent.rmdir()
+        self.run_guard(DISK_GUARD_CARGO_DIRS=str(cargo))
+        self.assertFalse(moved.exists(), "untagged cargo output on scratch was kept")
+
+    def make_aged(self, path, hours, folder=True):
+        """A folder (with a file inside) or a file whose every entry is `hours` old."""
+        if folder:
+            (path / "sub").mkdir(parents=True)
+            (path / "sub" / "out.bin").write_bytes(b"x" * 1024)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+        when = self.fake_now - hours * 3600
+        for entry in [*path.rglob("*"), path] if folder else [path]:
+            os.utime(entry, (when, when))
+        return path
+
+    # Change times cannot be set, so the guard is run a long time "in the future" and
+    # make_aged dates entries relative to that: real change times then look old.
+    fake_now = time.time() + 1000 * 3600
+
+    def run_stale(self, **env):
+        builds = self.dir / "scratch" / "builds"
+        tmp = self.dir / "scratch" / "tmp"
+        builds.mkdir(parents=True, exist_ok=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+        env.setdefault("DISK_GUARD_STALE_DIRS", f"{builds}:24 {tmp}:6")
+        env.setdefault("DISK_GUARD_FAKE_NOW", str(self.fake_now))
+        return self.run_guard(**env).stdout
+
+    def test_an_idle_build_folder_is_deleted_with_a_line_naming_it(self):
+        idle = self.make_aged(self.dir / "scratch" / "builds" / "idle", hours=30)
+        out = self.run_stale()
+        self.assertFalse(idle.exists())
+        self.assertIn(f"deleted {idle}", out)
+
+    def test_a_recent_build_folder_is_kept(self):
+        recent = self.make_aged(self.dir / "scratch" / "builds" / "recent", hours=2)
+        old_dir_new_file = self.make_aged(self.dir / "scratch" / "builds" / "mixed", hours=30)
+        (old_dir_new_file / "sub" / "fresh").write_text("written now")
+        os.utime(old_dir_new_file / "sub" / "fresh", (self.fake_now, self.fake_now))
+        self.run_stale()
+        self.assertTrue(recent.exists())
+        self.assertTrue(old_dir_new_file.exists(), "newest file decides, not the folder's own time")
+
+    def test_a_build_folder_with_an_open_file_is_kept(self):
+        busy = self.make_aged(self.dir / "scratch" / "builds" / "busy", hours=30)
+        with open(busy / "sub" / "out.bin", "rb"):
+            out = self.run_stale()
+        self.assertTrue(busy.exists())
+        self.assertIn(f"kept {busy}", out)
+
+    def test_a_build_folder_a_process_works_in_is_kept(self):
+        busy = self.make_aged(self.dir / "scratch" / "builds" / "cwd", hours=30)
+        proc = subprocess.Popen(["sleep", "30"], cwd=busy / "sub")
+        try:
+            out = self.run_stale()
+        finally:
+            proc.kill()
+            proc.wait()
+        self.assertTrue(busy.exists())
+        self.assertIn(f"kept {busy}", out)
+
+    def test_a_folder_in_use_through_a_symlinked_stale_path_is_kept(self):
+        real = self.dir / "real-builds"
+        busy = self.make_aged(real / "busy", hours=30)
+        link = self.dir / "linked-builds"
+        link.symlink_to(real)
+        with open(busy / "sub" / "out.bin", "rb"):
+            self.run_stale(DISK_GUARD_STALE_DIRS=f"{link}:24")
+        self.assertTrue(busy.exists())
+
+    def test_a_nested_git_checkout_is_never_deleted(self):
+        job = self.make_aged(self.dir / "scratch" / "builds" / "job", hours=300)
+        (job / "sub" / ".git").mkdir()
+        when = self.fake_now - 300 * 3600
+        for entry in [job / "sub" / ".git", job / "sub", job]:
+            os.utime(entry, (when, when))
+        self.run_stale()
+        self.assertTrue(job.exists())
+
+    def test_old_files_copied_in_just_now_count_as_new(self):
+        # cp -a / rsync -a / tar x keep old modification times; the change time is now.
+        copied = self.make_aged(self.dir / "scratch" / "builds" / "copied", hours=0)
+        when = time.time() - 300 * 3600
+        for entry in [*copied.rglob("*"), copied]:
+            os.utime(entry, (when, when))  # old times, as a copy keeps them; change time is now
+        self.run_stale(DISK_GUARD_FAKE_NOW=str(time.time() + 3600))
+        self.assertTrue(copied.exists())
+
+    def test_bad_stale_settings_are_skipped_and_the_alert_still_runs(self):
+        empty = self.dir / "cwd"
+        empty.mkdir()
+        for bad in ["/x", "/x:abc", "/x:nan", "relative:24", ":24", "/x:0"]:
+            out = self.run_guard(use_percent=95, DISK_GUARD_STALE_DIRS=bad, cwd=empty).stdout
+            self.assertIn("95%", out, bad)
+            self.assertIn("skipped", out, bad)
+
+    def test_an_unreadable_stale_folder_does_not_stop_the_run(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads every folder")
+        locked = self.dir / "locked-builds"
+        locked.mkdir()
+        idle = self.make_aged(self.dir / "scratch" / "builds" / "idle", hours=30)
+        locked.chmod(0)
+        try:
+            out = self.run_stale(
+                use_percent=95,
+                DISK_GUARD_STALE_DIRS=f"{locked}:24 {self.dir / 'scratch' / 'builds'}:24")
+        finally:
+            locked.chmod(0o755)
+        self.assertIn("95%", out)
+        self.assertFalse(idle.exists(), "one unreadable folder stopped the others")
+
+    def test_dry_run_only_lists(self):
+        idle = self.make_aged(self.dir / "scratch" / "builds" / "idle", hours=30)
+        out = self.run_stale(DISK_GUARD_DRY_RUN="1")
+        self.assertTrue(idle.exists())
+        self.assertIn(f"would delete {idle}", out)
+
+    def test_temp_entries_have_their_own_shorter_age(self):
+        tmp = self.dir / "scratch" / "tmp"
+        old_dir = self.make_aged(tmp / "tmpold", hours=8)
+        old_file = self.make_aged(tmp / "tmpfile", hours=8, folder=False)
+        new_dir = self.make_aged(tmp / "tmpnew", hours=2)
+        build = self.make_aged(self.dir / "scratch" / "builds" / "b", hours=8)
+        self.run_stale()
+        self.assertFalse(old_dir.exists())
+        self.assertFalse(old_file.exists())
+        self.assertTrue(new_dir.exists())
+        self.assertTrue(build.exists(), "a build folder went at the temp age")
+
+    def test_a_folder_it_cannot_fully_read_is_kept(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads every folder")
+        locked = self.make_aged(self.dir / "scratch" / "builds" / "locked", hours=30)
+        (locked / "sub").chmod(0)
+        try:
+            out = self.run_stale(DISK_GUARD_DRY_RUN="1")
+            self.assertNotIn("would delete", out, "an unread folder was judged idle")
+            self.assertIn(f"kept {locked}", out)
+            self.run_stale()
+            self.assertTrue(locked.exists())
+        finally:
+            (locked / "sub").chmod(0o755)
+
+    def test_git_checkouts_and_underscore_folders_are_never_deleted(self):
+        builds = self.dir / "scratch" / "builds"
+        checkout = self.make_aged(builds / "worktree", hours=300)
+        (checkout / ".git").write_text("gitdir: elsewhere\n")
+        kept = self.make_aged(builds / "_kept-receipts", hours=300)
+        when = self.fake_now - 300 * 3600
+        for entry in [checkout / ".git", checkout]:
+            os.utime(entry, (when, when))
+        self.run_stale()
+        self.assertTrue(checkout.exists())
+        self.assertTrue(kept.exists())
+
+    def test_a_stale_folder_that_does_not_exist_is_skipped(self):
+        result = self.run_guard(DISK_GUARD_STALE_DIRS=f"{self.dir / 'absent'}:24")
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("deleted", result.stdout)
+        self.assertIn("/ 50% used", result.stdout)
+
     def test_a_mount_that_is_not_mounted_is_skipped_not_fatal(self):
         out = self.run_guard(DISK_GUARD_MOUNTS="/ " + str(self.dir / "not-mounted"),
                              DISK_GUARD_FAKE_USE_PERCENT="").stdout
@@ -207,6 +384,12 @@ class TheRole(unittest.TestCase):
         self.assertIn("/mnt/scratch", self.defaults["disk_guard_mounts"])
         template = (ROLE / "templates" / "disk-guard.env.j2").read_text()
         self.assertIn("DISK_GUARD_CARGO_DIRS=", template)
+
+    def test_stale_scratch_builds_and_temp_files_are_cleaned(self):
+        stale = {d["path"]: d["max_age_hours"] for d in self.defaults["disk_guard_stale_dirs"]}
+        self.assertEqual(stale, {"/mnt/scratch/builds": 24, "/mnt/scratch/tmp": 6})
+        template = (ROLE / "templates" / "disk-guard.env.j2").read_text()
+        self.assertIn("DISK_GUARD_STALE_DIRS=", template)
 
     def test_the_ntfy_topic_comes_from_the_environment_not_a_file(self):
         self.assertIn("lookup('env'", self.defaults["disk_guard_ntfy_topic"])
