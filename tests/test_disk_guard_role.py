@@ -7,12 +7,14 @@ and a fake ntfy server (a file the script's request lands in), so the tests show
 deletes and when it alerts, not only how the role is wired.
 """
 
+import importlib.machinery
 import json
 import os
 import shlex
 import subprocess
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -414,6 +416,32 @@ class TheScript(unittest.TestCase):
         spoken = [c[0] for c in self.announced()]
         self.assertEqual(len(spoken), 2, spoken)
         self.assertIn("Disk alert: /proc is at 85 percent.", spoken)
+
+    def test_mounts_whose_names_look_alike_do_not_share_an_interval(self):
+        # "/" and "/root", "/mnt/a-b" and "/mnt/a/b" would collide on a name made only of slashes
+        # turned into dashes; the stamp names must differ. The script is loaded as a module so the
+        # mount list need not hold real mounts.
+        loader = importlib.machinery.SourceFileLoader("disk_guard_under_test", str(SCRIPT))
+        module = types.ModuleType(loader.name)
+        loader.exec_module(module)
+        fake = self.fake_announcer()
+        os.environ.update({"DISK_GUARD_ANNOUNCE_COMMAND": str(fake), "DISK_GUARD_STATE": str(self.state),
+                           "DISK_GUARD_ALERT_EVERY_HOURS": "6"})
+        self.addCleanup(lambda: [os.environ.pop(k, None) for k in (
+            "DISK_GUARD_ANNOUNCE_COMMAND", "DISK_GUARD_STATE", "DISK_GUARD_ALERT_EVERY_HOURS")])
+        for mount in ("/", "/root", "/mnt/a-b", "/mnt/a/b"):
+            module.say_alert(mount, 90, [])
+        self.assertEqual(len(self.announced()), 4)
+        module.say_alert("/mnt/a/b", 90, [])
+        self.assertEqual(len(self.announced()), 4, "the same mount twice within the interval")
+
+    def test_say_does_not_claim_a_line_was_spoken_when_no_announcer_is_set(self):
+        result = subprocess.run(
+            ["python3", str(SCRIPT), "--say", "Backup alert."],
+            env={"PATH": os.environ["PATH"]}, capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("spoken", result.stdout.replace("nothing spoken", ""))
+        self.assertIn("nothing spoken", result.stdout)
 
     def test_nothing_is_spoken_below_the_threshold(self):
         fake = self.fake_announcer()
