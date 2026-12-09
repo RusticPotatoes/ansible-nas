@@ -205,11 +205,55 @@ class TheScript(unittest.TestCase):
         busy = self.make_aged(self.dir / "scratch" / "builds" / "cwd", hours=30)
         proc = subprocess.Popen(["sleep", "30"], cwd=busy / "sub")
         try:
-            self.run_stale()
+            out = self.run_stale()
         finally:
             proc.kill()
             proc.wait()
         self.assertTrue(busy.exists())
+        self.assertIn(f"kept {busy}", out)
+
+    def test_a_folder_in_use_through_a_symlinked_stale_path_is_kept(self):
+        real = self.dir / "real-builds"
+        busy = self.make_aged(real / "busy", hours=30)
+        link = self.dir / "linked-builds"
+        link.symlink_to(real)
+        with open(busy / "sub" / "out.bin", "rb"):
+            self.run_guard(DISK_GUARD_STALE_DIRS=f"{link}:24")
+        self.assertTrue(busy.exists())
+
+    def test_a_nested_git_checkout_is_never_deleted(self):
+        job = self.make_aged(self.dir / "scratch" / "builds" / "job", hours=300)
+        (job / "sub" / ".git").mkdir()
+        when = time.time() - 300 * 3600
+        for entry in [job / "sub" / ".git", job / "sub", job]:
+            os.utime(entry, (when, when))
+        self.run_stale()
+        self.assertTrue(job.exists())
+
+    def test_old_files_copied_in_just_now_count_as_new(self):
+        # cp -a / rsync -a / tar x keep old modification times; the change time is now.
+        copied = self.make_aged(self.dir / "scratch" / "builds" / "copied", hours=300)
+        os.chmod(copied / "sub" / "out.bin", 0o644)  # sets the change time to now
+        self.run_stale()
+        self.assertTrue(copied.exists())
+
+    def test_bad_stale_settings_are_skipped_and_the_alert_still_runs(self):
+        for bad in ["/x", "/x:abc", "/x:nan", "relative:24", ":24", "/x:0"]:
+            out = self.run_guard(use_percent=95, DISK_GUARD_STALE_DIRS=bad).stdout
+            self.assertIn("95%", out, bad)
+            self.assertIn("skipped", out, bad)
+
+    def test_an_unreadable_stale_folder_does_not_stop_the_run(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads every folder")
+        locked = self.dir / "locked-builds"
+        locked.mkdir()
+        locked.chmod(0)
+        try:
+            out = self.run_guard(use_percent=95, DISK_GUARD_STALE_DIRS=f"{locked}:24").stdout
+        finally:
+            locked.chmod(0o755)
+        self.assertIn("95%", out)
 
     def test_dry_run_only_lists(self):
         idle = self.make_aged(self.dir / "scratch" / "builds" / "idle", hours=30)
@@ -256,8 +300,10 @@ class TheScript(unittest.TestCase):
         self.assertTrue(kept.exists())
 
     def test_a_stale_folder_that_does_not_exist_is_skipped(self):
-        out = self.run_guard(DISK_GUARD_STALE_DIRS=f"{self.dir / 'absent'}:24").stdout
-        self.assertIn("disk-guard:", out)
+        result = self.run_guard(DISK_GUARD_STALE_DIRS=f"{self.dir / 'absent'}:24")
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("deleted", result.stdout)
+        self.assertIn("/ 50% used", result.stdout)
 
     def test_a_mount_that_is_not_mounted_is_skipped_not_fatal(self):
         out = self.run_guard(DISK_GUARD_MOUNTS="/ " + str(self.dir / "not-mounted"),
