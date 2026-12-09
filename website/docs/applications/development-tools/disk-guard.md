@@ -14,9 +14,11 @@ hourly systemd user timer that
   for a day;
 - **cleans build scratch**: an entry directly inside a `disk_guard_stale_dirs` folder
   (`/mnt/scratch/builds` after 24 h, `/mnt/scratch/tmp` after 6 h) is deleted once its newest
-  file is older than its `max_age_hours`, with one journal line per path. It is kept when a
-  process has a file open or works inside it, when it holds a git checkout (`.git`), when its
-  name starts with `_` or `.` (e.g. `_kept-receipts`), or on any error while checking it. Run
+  file (modification or change time) is older than its `max_age_hours`, with one journal line
+  per path. It is kept when a process of the same user has a file open or works inside it, when
+  it holds a git checkout (`.git`) anywhere inside, when it is a mount point, when its name
+  starts with `_` or `.` (e.g. `_kept-receipts`), or on any error while checking it. Other
+  users' processes cannot be seen; the line counts them. Run
   the script by hand with `DISK_GUARD_DRY_RUN=1` to only list what it would delete;
 - **prunes old logs**: files older than `disk_guard_log_max_age_days` under `disk_guard_log_dirs`
   (T3's provider logs by default);
