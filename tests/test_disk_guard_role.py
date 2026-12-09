@@ -7,7 +7,9 @@ and a fake ntfy server (a file the script's request lands in), so the tests show
 deletes and when it alerts, not only how the role is wired.
 """
 
+import json
 import os
+import shlex
 import subprocess
 import tempfile
 import time
@@ -354,6 +356,125 @@ class TheScript(unittest.TestCase):
         self.assertIn("95%", out)
         self.assertFalse(self.sent.exists())
 
+    # The announcer: a spoken line beside the ntfy alert (the ntfy topic may be unset). The tests
+    # use a fake announcer that records its arguments; the real one is never called.
+    def fake_announcer(self, exit_code=0, sleep=0):
+        log = self.dir / "announced.jsonl"
+        script = self.dir / "fake-announce"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"time.sleep({sleep})\n"
+            f"sys.exit({exit_code})\n")
+        script.chmod(0o755)
+        return script
+
+    def announced(self):
+        log = self.dir / "announced.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def test_an_alert_over_the_threshold_is_spoken_once_through_the_announcer(self):
+        fake = self.fake_announcer()
+        self.run_guard(use_percent=85, DISK_GUARD_ANNOUNCE_COMMAND=str(fake))
+        calls = self.announced()
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "Disk alert: the root disk is at 85 percent.")
+        self.assertIn("--source", calls[0])
+
+    def test_a_named_mount_is_spoken_by_its_path(self):
+        fake = self.fake_announcer()
+        self.run_guard(use_percent=91, DISK_GUARD_ANNOUNCE_COMMAND=str(fake),
+                       DISK_GUARD_MOUNTS="/proc")
+        self.assertEqual(self.announced()[0][0], "Disk alert: /proc is at 91 percent.")
+
+    def test_a_second_alert_for_the_same_mount_within_the_interval_is_not_spoken(self):
+        fake = self.fake_announcer()
+        self.run_guard(use_percent=85, DISK_GUARD_ANNOUNCE_COMMAND=str(fake))
+        self.run_guard(use_percent=90, DISK_GUARD_ANNOUNCE_COMMAND=str(fake))
+        self.assertEqual(len(self.announced()), 1)
+
+    def test_the_alert_is_spoken_again_once_the_interval_has_passed(self):
+        fake = self.fake_announcer()
+        self.run_guard(use_percent=85, DISK_GUARD_ANNOUNCE_COMMAND=str(fake))
+        stamp = next(self.state.glob("announced-*"))
+        old = time.time() - 7 * 3600
+        os.utime(stamp, (old, old))
+        self.run_guard(use_percent=85, DISK_GUARD_ANNOUNCE_COMMAND=str(fake))
+        self.assertEqual(len(self.announced()), 2)
+
+    def test_each_mount_has_its_own_interval(self):
+        fake = self.fake_announcer()
+        self.run_guard(use_percent=85, DISK_GUARD_ANNOUNCE_COMMAND=str(fake),
+                       DISK_GUARD_MOUNTS="/")
+        self.run_guard(use_percent=85, DISK_GUARD_ANNOUNCE_COMMAND=str(fake),
+                       DISK_GUARD_MOUNTS="/ /proc")
+        spoken = [c[0] for c in self.announced()]
+        self.assertEqual(len(spoken), 2, spoken)
+        self.assertIn("Disk alert: /proc is at 85 percent.", spoken)
+
+    def test_nothing_is_spoken_below_the_threshold(self):
+        fake = self.fake_announcer()
+        self.run_guard(use_percent=79, DISK_GUARD_ANNOUNCE_COMMAND=str(fake))
+        self.assertEqual(self.announced(), [])
+
+    def test_nothing_is_spoken_when_no_announcer_is_set(self):
+        out = self.run_guard(use_percent=95).stdout
+        self.assertIn("95%", out)
+        self.assertFalse((self.dir / "announced.jsonl").exists())
+
+    def test_a_missing_announcer_never_breaks_the_run(self):
+        result = self.run_guard(use_percent=95, DISK_GUARD_ANNOUNCE_COMMAND=str(self.dir / "nope"))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("speech failed", result.stdout)
+        self.assertIn("95%", result.stdout)
+
+    def test_a_failing_announcer_never_breaks_the_run_and_is_tried_again_next_time(self):
+        failing = self.fake_announcer(exit_code=1)
+        result = self.run_guard(use_percent=95, DISK_GUARD_ANNOUNCE_COMMAND=str(failing))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("speech failed", result.stdout)
+        working = self.fake_announcer()
+        self.run_guard(use_percent=95, DISK_GUARD_ANNOUNCE_COMMAND=str(working))
+        self.assertEqual(len(self.announced()), 2, "a line that was not spoken must not use the interval")
+
+    def test_a_hung_announcer_is_given_up_on(self):
+        hung = self.fake_announcer(sleep=30)
+        started = time.time()
+        result = self.run_guard(use_percent=95, DISK_GUARD_ANNOUNCE_COMMAND=str(hung),
+                                DISK_GUARD_ANNOUNCE_TIMEOUT_SECONDS="1")
+        self.assertLess(time.time() - started, 15)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("speech failed", result.stdout)
+
+    def test_the_announce_command_is_run_without_a_shell(self):
+        # A path with shell syntax in it is run as one file name, never interpreted.
+        fake = self.fake_announcer()
+        odd = self.dir / "odd;touch injected"
+        fake.rename(odd)
+        self.run_guard(use_percent=95, DISK_GUARD_ANNOUNCE_COMMAND=shlex.quote(str(odd)))
+        self.assertEqual(len(self.announced()), 1)
+        self.assertFalse((self.dir / "injected").exists())
+
+    def test_say_speaks_a_line_for_the_backup_alert_unit(self):
+        fake = self.fake_announcer()
+        result = subprocess.run(
+            ["python3", str(SCRIPT), "--say", "Backup alert: the NAS RAID backup failed."],
+            env={"PATH": os.environ["PATH"], "DISK_GUARD_ANNOUNCE_COMMAND": str(fake)},
+            capture_output=True, text=True, cwd=self.dir)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.announced()[0][0], "Backup alert: the NAS RAID backup failed.")
+
+    def test_say_never_fails_when_the_announcer_is_missing_or_unset(self):
+        for command in ("", str(self.dir / "nope")):
+            result = subprocess.run(
+                ["python3", str(SCRIPT), "--say", "Backup alert."],
+                env={"PATH": os.environ["PATH"], "DISK_GUARD_ANNOUNCE_COMMAND": command},
+                capture_output=True, text=True, cwd=self.dir)
+            self.assertEqual(result.returncode, 0, command)
+
 
 class TheRole(unittest.TestCase):
     @classmethod
@@ -393,6 +514,11 @@ class TheRole(unittest.TestCase):
 
     def test_the_ntfy_topic_comes_from_the_environment_not_a_file(self):
         self.assertIn("lookup('env'", self.defaults["disk_guard_ntfy_topic"])
+
+    def test_the_announcer_command_comes_from_the_environment_not_a_file(self):
+        self.assertIn("lookup('env'", self.defaults["disk_guard_announce_command"])
+        template = (ROLE / "templates" / "disk-guard.env.j2").read_text()
+        self.assertIn("DISK_GUARD_ANNOUNCE_COMMAND=", template)
 
     def test_a_failed_or_changed_timer_is_restarted_not_only_reloaded(self):
         tasks = [t for b in self.tasks if "block" in b for t in b["block"]]
