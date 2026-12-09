@@ -25,7 +25,7 @@ hourly systemd user timer that
 - **alerts early**: when a disk in `disk_guard_mounts` reaches `disk_guard_alert_percent` (80%),
   it says so in the journal and, if a topic is set, on [ntfy](https://ntfy.sh), at most once
   every `disk_guard_alert_every_hours`. If `disk_guard_announce_command` is set, it also speaks
-  one short line ("Disk alert: /mnt/scratch is at 85 percent.") through that command, at most
+  one short line ("Disk alert: the scratch disk is at 85 percent.", named by the last folder of the mount, since a spoken path becomes "a file") through that command, at most
   once per mount every `disk_guard_alert_every_hours`. The line is added as the command's first
   argument, then `--source disk-guard`; the command is run without a shell. A command that is
   missing, failing or slow is noted in the journal and never breaks the run (a line that was
