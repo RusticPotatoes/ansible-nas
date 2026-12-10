@@ -512,6 +512,161 @@ class TheScript(unittest.TestCase):
                 capture_output=True, text=True, cwd=self.dir)
             self.assertEqual(result.returncode, 0, command)
 
+    # Remote hosts: a read-only `df -P /` over ssh, spoken through the same announcer path. The tests
+    # use a fake ssh that records its arguments and prints a df table; example values only.
+    def fake_ssh(self, use_percent=85, exit_code=0, sleep=0, output=None):
+        log = self.dir / "ssh.jsonl"
+        script = self.dir / "fake-ssh"
+        table = output if output is not None else (
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+            f"/dev/sda2 1000 {use_percent * 10} {1000 - use_percent * 10} {use_percent}% /\n")
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys, time\n"
+            f"open({str(log)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"time.sleep({sleep})\n"
+            f"sys.stdout.write({table!r})\n"
+            f"sys.exit({exit_code})\n")
+        script.chmod(0o755)
+        return script
+
+    def ssh_calls(self):
+        log = self.dir / "ssh.jsonl"
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def run_remote(self, percent=85, hosts="XPS=jane@192.168.1.10", ssh=None, local_percent=50, **env):
+        announcer = env.pop("announcer", None) or self.fake_announcer()
+        return self.run_guard(
+            use_percent=local_percent, DISK_GUARD_REMOTE_HOSTS=hosts,
+            DISK_GUARD_SSH_COMMAND=str(ssh or self.fake_ssh(percent)),
+            DISK_GUARD_ANNOUNCE_COMMAND=str(announcer), **env)
+
+    def test_a_remote_root_disk_over_the_threshold_is_spoken_with_its_label(self):
+        result = self.run_remote(85)
+        self.assertEqual([c[0] for c in self.announced()], ["Disk alert: the XPS root disk is at 85 percent."])
+        self.assertIn("XPS", result.stdout)
+        self.assertIn("WARNING", result.stdout)
+
+    def test_the_remote_check_is_a_read_only_df_of_root_over_batch_mode_ssh(self):
+        self.run_remote(50)
+        argv = self.ssh_calls()[0]
+        self.assertIn("BatchMode=yes", argv)
+        self.assertTrue(any(a.startswith("ConnectTimeout=") for a in argv), argv)
+        self.assertEqual(argv[-3:], ["--", "jane@192.168.1.10", "df -P /"])
+
+    def test_neither_the_spoken_line_nor_the_journal_names_the_address_or_user(self):
+        result = self.run_remote(90)
+        self.assertNotIn("192.168.1.10", self.announced()[0][0] + result.stdout)
+        self.assertNotIn("jane", self.announced()[0][0] + result.stdout)
+
+    def test_a_remote_disk_under_the_threshold_says_nothing(self):
+        result = self.run_remote(79)
+        self.assertEqual(self.announced(), [])
+        self.assertIn("XPS root 79% used", result.stdout)
+
+    def test_a_second_remote_alert_within_the_interval_is_not_spoken(self):
+        self.run_remote(85)
+        self.run_remote(90)
+        self.assertEqual(len(self.announced()), 1)
+
+    def test_the_remote_alert_is_spoken_again_once_the_interval_has_passed(self):
+        self.run_remote(85)
+        old = time.time() - 7 * 3600
+        for stamp in self.state.glob("announced-*"):
+            os.utime(stamp, (old, old))
+        self.run_remote(85)
+        self.assertEqual(len(self.announced()), 2)
+
+    def test_a_remote_and_the_local_root_have_their_own_intervals(self):
+        self.run_remote(85, local_percent=85)
+        spoken = sorted(c[0] for c in self.announced())
+        self.assertEqual(spoken, ["Disk alert: the XPS root disk is at 85 percent.",
+                                  "Disk alert: the root disk is at 85 percent."])
+
+    def test_two_remote_hosts_have_their_own_intervals(self):
+        self.run_remote(85, hosts="XPS=jane@192.168.1.10 Backup=jane@example.com")
+        self.assertEqual(len(self.announced()), 2)
+        self.run_remote(85, hosts="XPS=jane@192.168.1.10 Backup=jane@example.com")
+        self.assertEqual(len(self.announced()), 2)
+
+    def test_an_unreachable_host_is_one_journal_line_and_never_fatal_or_spoken(self):
+        result = self.run_remote(ssh=self.fake_ssh(exit_code=255, output=""), local_percent=85)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertEqual(result.stdout.count("could not check"), 1)
+        self.assertNotIn("192.168.1.10", result.stdout)
+        # Only the local root line was spoken; nothing about the unreachable host.
+        self.assertEqual([c[0] for c in self.announced()], ["Disk alert: the root disk is at 85 percent."])
+
+    def test_a_table_from_a_failed_ssh_is_not_trusted(self):
+        result = self.run_remote(ssh=self.fake_ssh(use_percent=95, exit_code=255))
+        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertEqual(self.announced(), [])
+
+    def test_a_missing_ssh_program_is_never_fatal(self):
+        result = self.run_remote(ssh=self.dir / "no-such-ssh")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("could not check the XPS disk", result.stdout)
+
+    def test_a_hung_ssh_is_given_up_on(self):
+        started = time.time()
+        result = self.run_remote(ssh=self.fake_ssh(sleep=30), DISK_GUARD_REMOTE_TIMEOUT_SECONDS="1")
+        self.assertLess(time.time() - started, 15)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("could not check the XPS disk", result.stdout)
+
+    def test_output_that_is_not_a_df_table_is_not_fatal_and_not_spoken(self):
+        result = self.run_remote(ssh=self.fake_ssh(output="Welcome!\nnothing here\n"))
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertEqual(self.announced(), [])
+
+    def test_a_failed_remote_check_does_not_stop_the_other_remote_or_the_local_disk(self):
+        result = self.run_remote(85, hosts="Bad=jane@example.net XPS=jane@192.168.1.10",
+                                 ssh=self._ssh_failing_for("example.net"), local_percent=85)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("could not check the Bad disk", result.stdout)
+        self.assertEqual(sorted(c[0] for c in self.announced()),
+                         ["Disk alert: the XPS root disk is at 85 percent.",
+                          "Disk alert: the root disk is at 85 percent."])
+
+    def _ssh_failing_for(self, address):
+        script = self.dir / "fake-ssh-picky"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            f"if {address!r} in sys.argv[-2]:\n    sys.exit(255)\n"
+            "print('Filesystem 1024-blocks Used Available Capacity Mounted on')\n"
+            "print('/dev/sda2 1000 850 150 85% /')\n")
+        script.chmod(0o755)
+        return script
+
+    def test_no_remote_hosts_means_no_ssh_at_all(self):
+        self.run_guard(use_percent=85, DISK_GUARD_SSH_COMMAND=str(self.fake_ssh()))
+        self.assertEqual(self.ssh_calls(), [])
+
+    def test_a_malformed_entry_is_skipped_and_reported_and_never_run(self):
+        result = self.run_remote(85, hosts="noequals =jane@192.168.1.10 Evil=-oProxyCommand=x XPS=")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.ssh_calls(), [])
+        self.assertEqual(result.stdout.count("remote host entry ignored"), 4)
+
+    def test_the_remote_label_is_spoken_as_plain_words(self):
+        self.run_remote(85, hosts="Build-box_2=jane@192.168.1.10")
+        self.assertEqual(self.announced()[0][0], "Disk alert: the Build box 2 root disk is at 85 percent.")
+
+    def test_a_failing_announcer_does_not_use_up_the_remote_interval(self):
+        self.run_remote(85, announcer=self.fake_announcer(exit_code=1))
+        self.run_remote(85)
+        self.assertEqual(len(self.announced()), 2)
+
+    def test_the_remote_check_never_changes_the_remote(self):
+        # The only command ever sent is the fixed read-only one, whatever the config says.
+        self.run_remote(50, hosts="XPS=jane@192.168.1.10;touch-x")
+        self.assertEqual(self.ssh_calls()[0][-1], "df -P /")
+
 
 class TheRole(unittest.TestCase):
     @classmethod
@@ -568,6 +723,22 @@ class TheRole(unittest.TestCase):
         self.assertEqual(write["notify"], handlers[0]["name"])
         self.assertEqual(handlers[0]["ansible.builtin.systemd_service"]["state"], "restarted")
         self.assertEqual(handlers[0]["ansible.builtin.systemd_service"]["name"], "disk-guard.timer")
+
+    def test_remote_hosts_come_from_the_environment_not_a_file(self):
+        self.assertEqual(self.defaults["disk_guard_remote_hosts"].count("lookup('env'"), 1)
+        template = (ROLE / "templates" / "disk-guard.env.j2").read_text()
+        self.assertIn("DISK_GUARD_REMOTE_HOSTS=", template)
+
+    def test_nothing_in_the_role_or_its_docs_names_a_real_host_address_user_or_key(self):
+        import re
+        pattern = re.compile(
+            r"(?:\b(?:192\.168|10\.\d+|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|id_" + "ed25519|id_" + "rsa"
+            + r"|\.home" + r"\.arpa|\.ts" + r"\.net)")
+        files = [*ROLE.rglob("*"), REPO / "website/docs/applications/development-tools/disk-guard.md"]
+        for path in files:
+            if path.is_file():
+                for line in path.read_text(errors="ignore").splitlines():
+                    self.assertIsNone(pattern.search(line), f"{path.name}: {line}")
 
 
 if __name__ == "__main__":
