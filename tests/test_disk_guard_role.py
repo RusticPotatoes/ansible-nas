@@ -616,10 +616,12 @@ class TheScript(unittest.TestCase):
         self.assertLess(time.time() - started, 15)
         self.assertEqual(result.returncode, 0)
         self.assertIn("could not check the Example disk", result.stdout)
+        self.assertNotIn("192.168.1.10", result.stdout)
 
     def test_output_that_is_not_a_df_table_is_not_fatal_and_not_spoken(self):
         result = self.run_remote(ssh=self.fake_ssh(output="Welcome!\nnothing here\n"))
         self.assertEqual(result.returncode, 0)
+        self.assertNotIn("192.168.1.10", result.stdout)
         self.assertIn("could not check the Example disk", result.stdout)
         self.assertEqual(self.announced(), [])
 
