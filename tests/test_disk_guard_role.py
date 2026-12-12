@@ -536,7 +536,7 @@ class TheScript(unittest.TestCase):
             return []
         return [json.loads(line) for line in log.read_text().splitlines()]
 
-    def run_remote(self, percent=85, hosts="XPS=jane@192.168.1.10", ssh=None, local_percent=50, **env):
+    def run_remote(self, percent=85, hosts="Example=jane@192.168.1.10", ssh=None, local_percent=50, **env):
         announcer = env.pop("announcer", None) or self.fake_announcer()
         return self.run_guard(
             use_percent=local_percent, DISK_GUARD_REMOTE_HOSTS=hosts,
@@ -545,8 +545,8 @@ class TheScript(unittest.TestCase):
 
     def test_a_remote_root_disk_over_the_threshold_is_spoken_with_its_label(self):
         result = self.run_remote(85)
-        self.assertEqual([c[0] for c in self.announced()], ["Disk alert: the XPS root disk is at 85 percent."])
-        self.assertIn("XPS", result.stdout)
+        self.assertEqual([c[0] for c in self.announced()], ["Disk alert: the Example root disk is at 85 percent."])
+        self.assertIn("Example", result.stdout)
         self.assertIn("WARNING", result.stdout)
 
     def test_the_remote_check_is_a_read_only_df_of_root_over_batch_mode_ssh(self):
@@ -564,7 +564,7 @@ class TheScript(unittest.TestCase):
     def test_a_remote_disk_under_the_threshold_says_nothing(self):
         result = self.run_remote(79)
         self.assertEqual(self.announced(), [])
-        self.assertIn("XPS root 79% used", result.stdout)
+        self.assertIn("Example root 79% used", result.stdout)
 
     def test_a_second_remote_alert_within_the_interval_is_not_spoken(self):
         self.run_remote(85)
@@ -582,19 +582,19 @@ class TheScript(unittest.TestCase):
     def test_a_remote_and_the_local_root_have_their_own_intervals(self):
         self.run_remote(85, local_percent=85)
         spoken = sorted(c[0] for c in self.announced())
-        self.assertEqual(spoken, ["Disk alert: the XPS root disk is at 85 percent.",
+        self.assertEqual(spoken, ["Disk alert: the Example root disk is at 85 percent.",
                                   "Disk alert: the root disk is at 85 percent."])
 
     def test_two_remote_hosts_have_their_own_intervals(self):
-        self.run_remote(85, hosts="XPS=jane@192.168.1.10 Backup=jane@example.com")
+        self.run_remote(85, hosts="Example=jane@192.168.1.10 Backup=jane@example.com")
         self.assertEqual(len(self.announced()), 2)
-        self.run_remote(85, hosts="XPS=jane@192.168.1.10 Backup=jane@example.com")
+        self.run_remote(85, hosts="Example=jane@192.168.1.10 Backup=jane@example.com")
         self.assertEqual(len(self.announced()), 2)
 
     def test_an_unreachable_host_is_one_journal_line_and_never_fatal_or_spoken(self):
         result = self.run_remote(ssh=self.fake_ssh(exit_code=255, output=""), local_percent=85)
         self.assertEqual(result.returncode, 0)
-        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertIn("could not check the Example disk", result.stdout)
         self.assertEqual(result.stdout.count("could not check"), 1)
         self.assertNotIn("192.168.1.10", result.stdout)
         # Only the local root line was spoken; nothing about the unreachable host.
@@ -602,34 +602,34 @@ class TheScript(unittest.TestCase):
 
     def test_a_table_from_a_failed_ssh_is_not_trusted(self):
         result = self.run_remote(ssh=self.fake_ssh(use_percent=95, exit_code=255))
-        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertIn("could not check the Example disk", result.stdout)
         self.assertEqual(self.announced(), [])
 
     def test_a_missing_ssh_program_is_never_fatal(self):
         result = self.run_remote(ssh=self.dir / "no-such-ssh")
         self.assertEqual(result.returncode, 0)
-        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertIn("could not check the Example disk", result.stdout)
 
     def test_a_hung_ssh_is_given_up_on(self):
         started = time.time()
         result = self.run_remote(ssh=self.fake_ssh(sleep=30), DISK_GUARD_REMOTE_TIMEOUT_SECONDS="1")
         self.assertLess(time.time() - started, 15)
         self.assertEqual(result.returncode, 0)
-        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertIn("could not check the Example disk", result.stdout)
 
     def test_output_that_is_not_a_df_table_is_not_fatal_and_not_spoken(self):
         result = self.run_remote(ssh=self.fake_ssh(output="Welcome!\nnothing here\n"))
         self.assertEqual(result.returncode, 0)
-        self.assertIn("could not check the XPS disk", result.stdout)
+        self.assertIn("could not check the Example disk", result.stdout)
         self.assertEqual(self.announced(), [])
 
     def test_a_failed_remote_check_does_not_stop_the_other_remote_or_the_local_disk(self):
-        result = self.run_remote(85, hosts="Bad=jane@example.net XPS=jane@192.168.1.10",
+        result = self.run_remote(85, hosts="Bad=jane@example.net Example=jane@192.168.1.10",
                                  ssh=self._ssh_failing_for("example.net"), local_percent=85)
         self.assertEqual(result.returncode, 0)
         self.assertIn("could not check the Bad disk", result.stdout)
         self.assertEqual(sorted(c[0] for c in self.announced()),
-                         ["Disk alert: the XPS root disk is at 85 percent.",
+                         ["Disk alert: the Example root disk is at 85 percent.",
                           "Disk alert: the root disk is at 85 percent."])
 
     def _ssh_failing_for(self, address):
@@ -648,7 +648,7 @@ class TheScript(unittest.TestCase):
         self.assertEqual(self.ssh_calls(), [])
 
     def test_a_malformed_entry_is_skipped_and_reported_and_never_run(self):
-        result = self.run_remote(85, hosts="noequals =jane@192.168.1.10 Evil=-oProxyCommand=x XPS=")
+        result = self.run_remote(85, hosts="noequals =jane@192.168.1.10 Evil=-oProxyCommand=x Example=")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(self.ssh_calls(), [])
         self.assertEqual(result.stdout.count("remote host entry ignored"), 4)
@@ -664,7 +664,7 @@ class TheScript(unittest.TestCase):
 
     def test_the_remote_check_never_changes_the_remote(self):
         # The only command ever sent is the fixed read-only one, whatever the config says.
-        self.run_remote(50, hosts="XPS=jane@192.168.1.10;touch-x")
+        self.run_remote(50, hosts="Example=jane@192.168.1.10;touch-x")
         self.assertEqual(self.ssh_calls()[0][-1], "df -P /")
 
 
