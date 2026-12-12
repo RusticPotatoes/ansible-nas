@@ -62,3 +62,12 @@ disk_guard_announce_command: "{{ lookup('env', 'DISK_GUARD_ANNOUNCE_COMMAND') }}
 disk_guard_root_lv_size: ""
 disk_guard_root_vg: ubuntu-vg
 disk_guard_root_lv: ubuntu-lv
+
+# Other machines whose root disk this guard also watches, over ssh (read-only `df -P /`, with
+# BatchMode and a short ConnectTimeout), judged by the same threshold and spoken through the same
+# announcer, once per host per disk_guard_alert_every_hours. Space-separated "label=ssh-destination"
+# entries, e.g. "Example=user@example.com"; the label is what is spoken, so it is never an address.
+# Like the ntfy topic it is read from the environment of whoever runs the playbook (export
+# DISK_GUARD_REMOTE_HOSTS first), so real names, addresses and users never reach a tracked file.
+# The key is whatever ssh already uses for that destination (~/.ssh/config). Empty means none.
+disk_guard_remote_hosts: "{{ lookup('env', 'DISK_GUARD_REMOTE_HOSTS') }}"

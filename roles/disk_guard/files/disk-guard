@@ -16,6 +16,10 @@ Run hourly by a systemd user timer (disk_guard role). Settings come from the env
 When a watched mount is over its threshold it also speaks one short line through the announcer
 (DISK_GUARD_ANNOUNCE_COMMAND), at most once per mount per DISK_GUARD_ALERT_EVERY_HOURS.
 `disk-guard --say "line"` speaks one line the same way, for a unit that reports a failure.
+DISK_GUARD_REMOTE_HOSTS ("label=ssh-destination", space separated) adds a read-only `df -P /` of
+each listed machine over ssh (BatchMode, short ConnectTimeout), judged and spoken like a local
+mount ("Disk alert: the <label> root disk is at N percent."), with its own interval per host.
+An unreachable host is one journal line, never fatal and never spoken.
 """
 
 import hashlib
@@ -344,26 +348,72 @@ def spoken_name(mount):
     return f"the {words} disk" if words else "the root disk"
 
 
-def say_alert(mount, pct, report):
-    """Speak one alert line for a mount, at most once every ALERT_EVERY_HOURS per mount."""
-    if not env("ANNOUNCE_COMMAND"):
-        return
-    # Readable, and unique per mount path ("/" and "/root", "/a-b" and "/a/b" must not share).
-    digest = hashlib.sha1(mount.encode()).hexdigest()[:8]
-    slug = f"{mount.strip('/').replace('/', '-') or 'root'}-{digest}"
+def say_once(key, line, report, describe):
+    """Speak `line` unless this key was spoken within ALERT_EVERY_HOURS; stamp only when spoken."""
+    # Readable, and unique per key ("/" and "/root", "/a-b" and "/a/b" must not share).
+    digest = hashlib.sha1(key.encode()).hexdigest()[:8]
+    slug = f"{key.strip('/').replace('/', '-') or 'root'}-{digest}"
     try:
         state = Path(os.path.expanduser(env("STATE", "~/.local/state/disk-guard")))
         state.mkdir(parents=True, exist_ok=True)
         stamp = state / f"announced-{slug}"
         every = float(env("ALERT_EVERY_HOURS", "6")) * 3600
         if stamp.exists() and time.time() - stamp.stat().st_mtime < every:
-            report.append(f"{mount} spoken alert already sent within the interval")
+            report.append(f"{describe} spoken alert already sent within the interval")
             return
-        if say(f"Disk alert: {spoken_name(mount)} is at {pct} percent.", report):
+        if say(line, report):
             stamp.touch()
-            report.append(f"{mount} spoken alert sent")
+            report.append(f"{describe} spoken alert sent")
     except Exception as e:  # a state folder problem must not break the run either
         report.append(f"speech failed: {type(e).__name__}: {e}")
+
+
+def say_alert(mount, pct, report):
+    """Speak one alert line for a mount, at most once every ALERT_EVERY_HOURS per mount."""
+    if not env("ANNOUNCE_COMMAND"):
+        return
+    say_once(mount, f"Disk alert: {spoken_name(mount)} is at {pct} percent.", report, mount)
+
+
+def spoken_label(label):
+    return " ".join(re.sub(r"[^A-Za-z0-9]+", " ", label).split())
+
+
+def remote_use_percent(destination):
+    """The use of `/` on a remote machine, from a read-only `df -P /` over ssh; None if unknown."""
+    timeout = float(env("REMOTE_TIMEOUT_SECONDS", "20"))
+    connect = max(1, int(float(env("REMOTE_CONNECT_TIMEOUT_SECONDS", "5"))))
+    argv = shlex.split(env("SSH_COMMAND", "ssh")) + [
+        "-o", "BatchMode=yes", "-o", f"ConnectTimeout={connect}", "--", destination, "df -P /"]
+    done = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    if done.returncode != 0:
+        raise OSError(f"ssh exited {done.returncode}")
+    lines = done.stdout.splitlines()
+    if len(lines) < 2 or len(lines[1].split()) < 5 or not lines[1].split()[4].endswith("%"):
+        raise ValueError("no df table")
+    return int(lines[1].split()[4].rstrip("%"))
+
+
+def check_remotes(report):
+    """Check `/` on each DISK_GUARD_REMOTE_HOSTS entry; every failure is a journal line only."""
+    limit = int(env("ALERT_PERCENT", "80"))
+    for entry in env("REMOTE_HOSTS").split():
+        label, _, destination = entry.partition("=")
+        words = spoken_label(label)
+        if not words or not destination or destination.startswith("-"):
+            report.append("remote host entry ignored (needs label=destination)")
+            continue
+        try:
+            pct = remote_use_percent(destination)
+        except Exception as e:  # never the address or ssh's own text, which may name it
+            report.append(f"could not check the {words} disk ({type(e).__name__})")
+            continue
+        report.append(f"{words} root {pct}% used")
+        if pct >= limit:
+            report.append(f"WARNING {words}: / at {pct}% (alert at {limit}%)")
+            if env("ANNOUNCE_COMMAND"):
+                say_once(f"remote:{label}:/", f"Disk alert: the {words} root disk is at {pct} percent.",
+                         report, f"{words} root")
 
 
 def check_disks(report):
@@ -400,6 +450,10 @@ def main():
     except Exception as e:  # never let cleanup stop the disk check and alert
         report.append(f"stale cleanup failed: {e}")
     check_disks(report)
+    try:
+        check_remotes(report)
+    except Exception as e:  # a remote problem must not break the run
+        report.append(f"remote check failed: {type(e).__name__}")
     print("disk-guard: " + "; ".join(report))
     return 0
 

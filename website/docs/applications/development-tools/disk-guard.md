@@ -31,6 +31,13 @@ hourly systemd user timer that
   missing, failing or slow is noted in the journal and never breaks the run (a line that was
   not spoken is tried again next hour). `disk-guard --say "line"` speaks one line the same way,
   for a unit that reports a failure.
+- **checks other machines' root disks** over ssh, when `disk_guard_remote_hosts` is set: a
+  read-only `df -P /` per host (`BatchMode`, short `ConnectTimeout`, a fixed command), judged by
+  the same threshold and spoken the same way, at most once per host every
+  `disk_guard_alert_every_hours` ("Disk alert: the Example root disk is at 85 percent."; the
+  label is what is spoken, never an address). An unreachable host is one journal line ("could not
+  check the Example disk"), never spoken and never fatal. The key is whatever ssh already uses for
+  the destination.
 
 Docker's own build cache is capped separately, on build machines, by `build_host_build_cache_keep`.
 
@@ -41,6 +48,7 @@ From the laptop, with the ntfy topic in the environment (it is never written to 
 ```sh
 export DISK_GUARD_NTFY_TOPIC=<your-topic>
 export DISK_GUARD_ANNOUNCE_COMMAND="<path to a command that speaks a line>"  # optional
+export DISK_GUARD_REMOTE_HOSTS="Example=user@example.com"  # optional: label=ssh-destination, space separated
 make t3 EXTRA="-K --tags disk_guard"
 ```
 
