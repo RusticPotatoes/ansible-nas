@@ -25,6 +25,7 @@ Every variable in `defaults/main.yml`, with its default:
 | `docker_prune_networks` | `true` | Prune unused networks. |
 | `docker_prune_build_cache` | `true` | Prune the build cache. |
 | `docker_prune_volumes` | `false` | Prune unused volumes. Off by default, since many apps keep state in volumes. |
+| `docker_prune_keep_images` | `[]` | Image references the image prune must keep (each held by a temporary, never-started container). |
 
 Default of `docker_daemon_json`:
 

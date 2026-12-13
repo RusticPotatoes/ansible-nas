@@ -13,6 +13,7 @@ container store and applies the prune rule, so the test shows what survives. It 
 a real Docker daemon. The digests are made up at run time.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -94,8 +95,12 @@ def render(**overrides):
     return env.from_string(TEMPLATE.read_text(encoding="utf-8")).render(**variables)
 
 
-def run_script(script_text, images, containers=()):
-    """Run a rendered script on a fake store; return (final state, completed process)."""
+def run_script(script_text, images, containers=(), env_extra=None, lock_held=None):
+    """Run a rendered script on a fake store; return (final state, completed process).
+
+    The job's lock file is always a file in the temp directory (never /run). `lock_held` holds
+    that lock from this process for the run, as an overlapping job would.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         fake = tmp / "docker"
@@ -107,12 +112,21 @@ def run_script(script_text, images, containers=()):
         )
         script = tmp / "job.sh"
         script.write_text(script_text)
-        result = subprocess.run(
-            ["bash", str(script)],
-            env={"PATH": f"{tmp}:{os.environ['PATH']}", "FAKE_DOCKER_STATE": str(state_file)},
-            capture_output=True,
-            text=True,
-        )
+        lock_file = tmp / "prune.lock"
+        env = {"PATH": f"{tmp}:{os.environ['PATH']}", "FAKE_DOCKER_STATE": str(state_file),
+               "DOCKER_PRUNE_LOCK_FILE": str(lock_file)}
+        env.update(env_extra or {})
+        holder = None
+        if lock_held:
+            holder = open(lock_file, "w")
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            result = subprocess.run(
+                ["bash", str(script)], env=env, capture_output=True, text=True, timeout=60
+            )
+        finally:
+            if holder:
+                holder.close()
         return json.loads(state_file.read_text()), result
 
 
@@ -154,6 +168,51 @@ class ThePruneJob(unittest.TestCase):
         self.assertLess(create, prune)
         for other in ("container prune", "network prune", "builder prune"):
             self.assertTrue(any(c.startswith(other) for c in calls), other)
+
+    def test_the_keepers_are_removed_with_their_volumes_before_the_slow_prunes(self):
+        kept = "python@" + digest("kept")
+        state, _ = run_script(render(docker_prune_keep_images=[kept]), [kept])
+        calls = state["calls"]
+        remove = next(i for i, c in enumerate(calls) if c.startswith("container rm"))
+        self.assertIn("--volumes", calls[remove].split())
+        self.assertIn("--force", calls[remove].split())
+        prune = next(i for i, c in enumerate(calls) if c.startswith("image prune"))
+        builder = next(i for i, c in enumerate(calls) if c.startswith("builder prune"))
+        self.assertLess(prune, remove, "the keeper must outlive the image prune")
+        self.assertLess(remove, builder, "a created container left across the slow prunes pages")
+        self.assertEqual(sum(c.startswith("container rm") for c in calls), 1)
+
+    def test_the_keepers_are_removed_even_when_a_later_step_fails(self):
+        kept = "python@" + digest("kept")
+        text = render(docker_prune_keep_images=[kept]).replace(
+            "docker builder prune", "false # docker builder prune"
+        )
+        state, result = run_script(text, [kept])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(state["containers"], [])
+
+    def test_an_overlapping_run_exits_cleanly_and_touches_nothing(self):
+        kept = "python@" + digest("kept")
+        active = {"name": "ansible-nas-prune-keep-1", "image": kept, "running": False,
+                  "labels": [KEEP_LABEL]}
+        state, result = run_script(
+            render(docker_prune_keep_images=[kept]), [kept], [active], lock_held=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(state["containers"], [active], "the active run's keeper must stay")
+        self.assertEqual(state["images"], [kept])
+        self.assertEqual(state["calls"], [], "an overlapping run must not call docker at all")
+
+    def test_the_lock_is_released_when_a_run_ends(self):
+        kept = "python@" + digest("kept")
+        text = render(docker_prune_keep_images=[kept])
+        for _ in range(2):
+            state, result = run_script(text, [kept])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(state["calls"])
+
+    def test_with_no_list_there_is_no_lock(self):
+        self.assertNotIn("flock", render())
 
     def test_leftover_keepers_from_a_killed_run_are_removed(self):
         kept = "python@" + digest("kept")

@@ -23,7 +23,8 @@ between runs. List such images in `docker_prune_keep_images` (default empty, in
 For the length of the image prune the job gives each a container that is created and never
 started, then removes it; everything else is pruned as before. If a listed image is not on the
 NAS, the image prune is skipped and the job fails, so the gap shows in `systemctl --failed`
-instead of an image being lost.
+instead of an image being lost. Only one prune runs at a time (an overlapping run exits at once),
+and list an image once, by one reference: an image with several tags can lose a tag.
 
 Each job keeps its app's switch: set it in your inventory as before. A job that is off has its
 timer stopped and disabled. Running an app's tag (`make run TAGS=gluetun`) brings its job in line
