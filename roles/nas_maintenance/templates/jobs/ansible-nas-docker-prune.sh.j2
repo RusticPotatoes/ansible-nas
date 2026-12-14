@@ -1,10 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
+{# docker_prune_keep_images is in ansible-nas-docker's defaults; `default` keeps the job working if that role's defaults are not in scope #}
+{% set prune_keep_images = docker_prune_keep_images | default([]) %}
 
 log() {
   printf '%s %s\n' "$(date --iso-8601=seconds)" "$*"
 }
 
+{% if docker_prune_images | bool and prune_keep_images | length > 0 %}
+# One prune at a time: a second run (a manual one over the weekly timer) would remove the first
+# run's keeper containers while its image prune is in flight. The lock path can be overridden.
+lock_file="${DOCKER_PRUNE_LOCK_FILE:-/run/ansible-nas-docker-prune.lock}"
+exec 9>"${lock_file}"
+if ! flock -n 9; then
+  echo "$(date --iso-8601=seconds) Another docker prune is already running; skipping"
+  exit 0
+fi
+
+{% endif %}
 log "Docker disk usage before cleanup"
 docker system df || true
 
@@ -19,8 +32,54 @@ docker network prune --force --filter "until={{ docker_prune_until }}"
 {% endif %}
 
 {% if docker_prune_images | bool %}
+{% if prune_keep_images | length > 0 %}
+# Images to keep (docker_prune_keep_images). The all-images prune below removes every image no
+# container uses, and has no filter that names one image. So each listed image gets a
+# container that is created and never started, for the length of the image prune: Docker counts an
+# image any container uses as in use. The containers are removed straight after the image prune
+# (so none sits in `created` through the slow steps), on any exit too, and any left by a killed
+# run are removed at the start. If a listed image cannot be kept (absent, misspelled),
+# the image prune is skipped and the job exits non-zero at the end, so nothing is lost silently.
+keep_label="ansible-nas.docker-prune-keep=true"
+keep_images=(
+{% for image in prune_keep_images %}
+  {{ image | quote }}
+{% endfor %}
+)
+keep_failed=0
+
+remove_keepers() {
+  local ids
+  ids="$(docker container ls --all --quiet --filter "label=${keep_label}")" || return 0
+  if [ -n "${ids}" ]; then
+    # shellcheck disable=SC2086
+    docker container rm --force --volumes ${ids} > /dev/null || true
+  fi
+}
+trap remove_keepers EXIT
+remove_keepers
+
+keep_count=0
+for image in "${keep_images[@]}"; do
+  keep_count=$((keep_count + 1))
+  if docker create --pull never --label "${keep_label}" --entrypoint /bin/true --name "ansible-nas-prune-keep-${keep_count}" "${image}" > /dev/null; then
+    log "Keeping image ${image}"
+  else
+    log "ERROR: cannot keep image ${image}; it is not present locally"
+    keep_failed=1
+  fi
+done
+
+if [ "${keep_failed}" -eq 0 ]; then
+{% endif %}
 log "Pruning unused images older than {{ docker_prune_until }}"
 docker image prune --all --force --filter "until={{ docker_prune_until }}"
+{% if prune_keep_images | length > 0 %}
+else
+  log "Skipping the image prune: a listed image could not be kept"
+fi
+remove_keepers
+{% endif %}
 {% endif %}
 
 {% if docker_prune_build_cache | bool %}
@@ -35,3 +94,8 @@ docker volume prune --force --filter "label!=keep" --filter "until={{ docker_pru
 
 log "Docker disk usage after cleanup"
 docker system df || true
+{% if docker_prune_images | bool and prune_keep_images | length > 0 %}
+
+# Fail the job (and so its unit) when a listed image could not be kept.
+exit "${keep_failed}"
+{% endif %}

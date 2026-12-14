@@ -26,6 +26,10 @@ docker_prune_interval: "weekly"
 docker_prune_script_path: "/usr/local/sbin/ansible-nas-docker-prune"
 docker_prune_until: "168h"
 docker_prune_images: true
+# Image references the weekly prune must keep although no container uses them, for example an
+# image pinned by digest and run with `--pull never`. Each must be present locally, or the
+# image prune is skipped and the job fails. Example: ["python@sha256:<64 hex digits>"].
+docker_prune_keep_images: []
 docker_prune_containers: true
 docker_prune_networks: true
 docker_prune_build_cache: true
