@@ -16,6 +16,16 @@ one that does, so nothing runs on a schedule without a reason written beside it.
 | `healthchecks-ping` | `healthchecks_enabled` | every `healthchecks_ping_minutes` (15) | An outside service raises the alarm when the NAS stops pinging it. |
 | `agent-config-update.timer` (user unit on each T3 remote, not the NAS) | `agent_workspace_enabled` | hourly | Keeps the agent configuration clones on the T3 remotes current, as the Mac's launchd job does; see [Agent workspace](../applications/development-tools/agent-workspace.md). |
 
+The weekly Docker prune removes every image no container uses, so an image that is only
+started on demand (for example one pinned by digest and run with `--pull never`) is removed
+between runs. List such images in `docker_prune_keep_images` (default empty, in
+`roles/ansible-nas-docker/defaults/main.yml`), for example `["python@sha256:<64 hex digits>"]`.
+For the length of the image prune the job gives each a container that is created and never
+started, then removes it; everything else is pruned as before. If a listed image is not on the
+NAS, the image prune is skipped and the job fails, so the gap shows in `systemctl --failed`
+instead of an image being lost. Only one prune runs at a time (an overlapping run exits at once),
+and list an image once, by one reference: an image with several tags can lose a tag.
+
 Each job keeps its app's switch: set it in your inventory as before. A job that is off has its
 timer stopped and disabled. Running an app's tag (`make run TAGS=gluetun`) brings its job in line
 too, as does `TAGS=nas_maintenance` for all of them.

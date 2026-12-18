@@ -7,8 +7,13 @@ watchtower_cron_schedule: 0 0 3 * * *
 # Sets the Watchtower Docker start command. Different options can be supplied based on whether you want to receive
 # notifications or not, some examples are provided below. See https://containrrr.dev/watchtower/arguments/ for more options.
 
+# Containers the scheduled run leaves alone, by name (e.g. ones updated in their own window instead).
+# Empty: every container is watched.
+watchtower_disable_containers: []
+watchtower_disable_containers_flag: "{{ (' --disable-containers ' ~ (watchtower_disable_containers | join(','))) if watchtower_disable_containers else '' }}"
+
 # No notifications
-watchtower_command: "--schedule '{{ watchtower_cron_schedule }}' --cleanup"
+watchtower_command: "--schedule '{{ watchtower_cron_schedule }}' --cleanup{{ watchtower_disable_containers_flag }}"
 
 # Email notifications
 # watchtower_command: "--schedule '{{ watchtower_cron_schedule }}' --notifications 'email' --notification-email-from 'ansible@nas.com' --notification-email-to '{{ ansible_nas_email }}' --notification-email-server 'my.email.server.com' --notification-email-server-port '25' --notification-email-server-user 'email_username' --notification-email-server-password 'top-secret'"

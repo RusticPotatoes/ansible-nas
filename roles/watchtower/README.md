@@ -12,7 +12,8 @@ Every variable in `defaults/main.yml`, with its default:
 | --- | --- | --- |
 | `watchtower_enabled` | `false` | Starts the container when `true`; removes it when `false`. |
 | `watchtower_cron_schedule` | `0 0 3 * * *` | Six-field cron schedule of the checks and updates. |
-| `watchtower_command` | `"--schedule '{{ watchtower_cron_schedule }}' --cleanup"` | Watchtower's command line. The default checks on `watchtower_cron_schedule` and removes old images (`--cleanup`); `defaults/main.yml` shows commented examples with email or Slack notifications. |
+| `watchtower_disable_containers` | `[]` | Container names the scheduled run skips (`--disable-containers`), for ones updated in their own window instead. Empty: every container is watched. A custom `watchtower_command` keeps it by ending with `{{ watchtower_disable_containers_flag }}`. |
+| `watchtower_command` | `"--schedule '{{ watchtower_cron_schedule }}' --cleanup{{ watchtower_disable_containers_flag }}"` | Watchtower's command line. The default checks on `watchtower_cron_schedule` and removes old images (`--cleanup`), then appends `watchtower_disable_containers_flag`; `defaults/main.yml` shows commented examples with email or Slack notifications. |
 | `watchtower_metrics_port` | `"8094"` | Host port published to the container's port 8080 (metrics API), when a token is set. |
 | `watchtower_api_token` | `""` | Token of the metrics API (used by the Homepage widget). Empty turns the API off. Set it in your vault, never in git. |
 | `watchtower_memory` | `1g` | Container memory limit. |
