@@ -35,9 +35,10 @@ ansible_nas_resolved_use_uplink_resolv_conf: false
 # effect; the role does not reboot. Ignored when the host does not use GRUB.
 ansible_nas_kernel_cmdline_args:
   - iommu=pt
-# Write /var/run/reboot-required when the drop-in changes, so the host reports a reboot is due. With
-# ansible_nas_unattended_reboot on, unattended-upgrades then reboots at ansible_nas_unattended_reboot_time.
-ansible_nas_kernel_cmdline_flag_reboot: true
+# Off by default: reboot yourself, at a time you choose, after the apply. When true, the drop-in
+# changing also writes /var/run/reboot-required, and with ansible_nas_unattended_reboot on,
+# unattended-upgrades then reboots the host at ansible_nas_unattended_reboot_time by itself.
+ansible_nas_kernel_cmdline_flag_reboot: false
 
 # Configure unattended apt updates. Automatic reboots only happen when apt
 # leaves /var/run/reboot-required behind.

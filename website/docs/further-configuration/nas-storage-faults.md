@@ -10,12 +10,15 @@ failing. A reboot resets the card.
 ## What the roles set
 
 - **`iommu=pt`** (`ansible_nas_kernel_cmdline_args` in `ansible-nas-general`): IOMMU passthrough
-  mode, written as a GRUB drop-in. It applies at the next boot. The role never reboots; it
-  only writes `/var/run/reboot-required` (switch `ansible_nas_kernel_cmdline_flag_reboot`).
+  mode, written as a GRUB drop-in. It applies at the next boot. The role never reboots and, by
+  default, does not even write `/var/run/reboot-required`, so nothing reboots the host for you:
+  you choose the time. (Setting `ansible_nas_kernel_cmdline_flag_reboot: true` writes the marker;
+  with `ansible_nas_unattended_reboot` on, the host then reboots itself at the set time.)
 - **`nofail` on the Docker data mount, with `RequiresMountsFor`** (`docker_data_mount_guard` in
   `ansible-nas-docker`): a missing data disk no longer holds up boot, and Docker will not start
-  without it, so it cannot fill the root disk by starting on an empty folder. The two are always
-  applied together.
+  without it (or without the disk holding its data-root), so it cannot fill the root disk by
+  starting on an empty folder. `RequiresMountsFor` lists the data-root and every mount that gets
+  `nofail` (`docker_data_mount_points`). The two are always applied together.
 
 Apply, then reboot at a time you choose:
 
@@ -28,9 +31,11 @@ Check after the reboot:
 
 ```sh
 cat /proc/cmdline                                  # contains iommu=pt
-systemctl show docker -p RequiresMountsFor         # RequiresMountsFor=/mnt/docker/docker-data/
+systemctl show docker -p RequiresMountsFor         # RequiresMountsFor=/mnt/docker/docker-data /mnt/docker
 findmnt -o TARGET,OPTIONS /mnt/docker              # options include nofail
 ```
+
+`systemctl show` prints the paths without a trailing slash, even where the drop-in has one.
 
 ## Scrub a btrfs array on demand
 
@@ -42,11 +47,12 @@ monthly job (`nas_btrfs_scrub_mountpoints`, `nas_btrfs_scrub_period` in `nas_mai
 sudo btrfs scrub start -Bd /mnt/media     # -B stays in the foreground, -d prints per device
 ```
 
-To run it in the background instead, leave out `-B` and check on it:
+To run it in the background instead, leave out `-B` and `-d` (`-d` only works together with
+`-B`) and check on it:
 
 ```sh
-sudo btrfs scrub start -d /mnt/media
-sudo btrfs scrub status -d /mnt/media     # progress, errors found and corrected
+sudo btrfs scrub start /mnt/media
+sudo btrfs scrub status -d /mnt/media     # progress per device, errors found and corrected
 sudo btrfs scrub cancel /mnt/media        # stop it; `scrub resume` continues later
 sudo btrfs device stats /mnt/media        # every counter should be 0
 ```

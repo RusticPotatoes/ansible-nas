@@ -17,10 +17,10 @@ docker_daemon_json:
   storage-driver: "{{ docker_storage_driver }}"
 
 # Keep Docker off an unmounted data disk. When true, the role does two things that only work as a pair:
-# a docker.service drop-in `RequiresMountsFor=` the data-root (docker_image_directory), so Docker will
-# not start unless the disk holding it is mounted, and `nofail` (plus a device timeout) on the
-# existing /etc/fstab line of each mount point in docker_data_mount_points, so a missing disk no
-# longer holds up boot. `nofail` alone would let Docker start on an empty folder on the root disk.
+# a docker.service drop-in `RequiresMountsFor=` the data-root (docker_image_directory) and every
+# mount point in docker_data_mount_points, so Docker will not start unless the disks holding them are
+# mounted, and `nofail` (plus a device timeout) on the existing /etc/fstab line of each mount point
+# in docker_data_mount_points, so a missing disk no longer holds up boot. `nofail` alone would let Docker start on an empty folder on the root disk.
 # A mount point with no /etc/fstab line is left alone. Applies at the next boot or remount; the role
 # restarts nothing.
 docker_data_mount_guard: true

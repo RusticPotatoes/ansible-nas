@@ -54,6 +54,8 @@
     path: /etc/systemd/system/docker.service.d
     state: directory
     mode: '0755'
+  tags:
+    - docker_data_mount_guard
 
 - name: Configure Docker service environment
   ansible.builtin.copy:

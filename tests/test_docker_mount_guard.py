@@ -127,13 +127,57 @@ class MountGuardRuns(unittest.TestCase):
         self.run_guard(fstab_text=text)
         self.assertEqual(self.fstab.read_text(), text)
 
-    def test_the_dropin_requires_the_mounts_of_the_data_root(self):
-        self.run_guard()
-        self.assertEqual(self.dropin.read_text(), "[Unit]\nRequiresMountsFor=/mnt/docker/docker-data/\n")
+    def required_paths(self):
+        text = self.dropin.read_text()
+        match = re.fullmatch(r"\[Unit\]\nRequiresMountsFor=(\S.*)\n", text)
+        self.assertIsNotNone(match, text)
+        return match.group(1).split(" ")
 
-    def test_the_dropin_follows_a_moved_data_root(self):
+    def test_the_dropin_requires_the_mounts_of_the_data_root_and_the_data_mount(self):
+        self.run_guard()
+        self.assertEqual(self.required_paths(), ["/mnt/docker/docker-data", "/mnt/docker"])
+
+    def test_the_dropin_follows_a_moved_data_root_and_still_guards_the_data_mount(self):
+        # B2: docker_home stays on its own mount and gets nofail, so it must be required as well.
         self.run_guard(docker_image_directory="/srv/containers/")
-        self.assertEqual(self.dropin.read_text(), "[Unit]\nRequiresMountsFor=/srv/containers/\n")
+        self.assertEqual(self.required_paths(), ["/srv/containers", "/mnt/docker"])
+        self.assertIn("/mnt/docker ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2", self.fstab.read_text())
+
+    def test_every_mount_that_gets_nofail_is_required_by_the_dropin(self):
+        # B2: the multi-mount case. Each point in docker_data_mount_points that gains nofail is listed.
+        self.run_guard(
+            fstab_text=FSTAB + "UUID=00000000-0000-0000-0000-000000000004 /srv/containers ext4 defaults 0 2\n",
+            docker_image_directory="/srv/containers/",
+            docker_data_mount_points=["{{ docker_home }}", "/srv/containers", "/mnt/media/"])
+        self.assertEqual(self.required_paths(), ["/srv/containers", "/mnt/docker", "/mnt/media"])
+        fstab = self.fstab.read_text()
+        for point in ("/mnt/docker", "/srv/containers", "/mnt/media"):
+            self.assertRegex(fstab, rf"(?m)^\S+ {re.escape(point)} \S+ \S*nofail\S* ")
+
+    def test_the_same_mount_is_not_listed_twice(self):
+        self.run_guard(docker_image_directory="/mnt/docker/",
+                       docker_data_mount_points=["/mnt/docker", "/mnt/docker/"])
+        self.assertEqual(self.required_paths(), ["/mnt/docker"])
+
+    def test_a_line_at_the_end_of_fstab_without_a_newline_is_changed_once(self):
+        # N1: four columns, no final newline, the last line of the file.
+        text = "UUID=00000000-0000-0000-0000-000000000001 / ext4 defaults 0 1\n" \
+               "UUID=00000000-0000-0000-0000-000000000002 /mnt/docker ext4 defaults"
+        self.run_guard(fstab_text=text)
+        first = self.fstab.read_text()
+        self.assertTrue(first.endswith("/mnt/docker ext4 defaults,nofail,x-systemd.device-timeout=30s"), first)
+        again = self.run_guard(fstab_text=first)
+        self.assertEqual(again["changed"], 0)
+        self.assertEqual(self.fstab.read_text(), first)
+
+    def test_a_trailing_slash_on_the_mount_point_still_matches_its_fstab_line(self):
+        # N1: the variable has a slash, the fstab line does not (and the other way round).
+        self.run_guard(docker_data_mount_points=["/mnt/docker/"])
+        self.assertIn("/mnt/docker ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2", self.fstab.read_text())
+        text = FSTAB.replace("/mnt/docker ", "/mnt/docker/ ")
+        self.run_guard(fstab_text=text)
+        self.assertIn("/mnt/docker/ ext4 defaults,nofail,x-systemd.device-timeout=30s 0 2", self.fstab.read_text())
+        self.assertEqual(self.run_guard(fstab_text=self.fstab.read_text())["changed"], 0)
 
 
 class TheTwoGoTogether(unittest.TestCase):
@@ -147,11 +191,19 @@ class TheTwoGoTogether(unittest.TestCase):
 
     def test_the_dropin_comes_before_nofail_and_nofail_is_written_nowhere_else(self):
         names = [t["name"] for t in tasks_of(DOCKER, "mount_guard.yml")]
-        self.assertLess(names.index("Make docker.service require the mount of its data-root"),
+        self.assertLess(names.index("Make docker.service require the mount of its data-root and of each data mount"),
                         names.index("Add nofail and a device timeout to the data mount in fstab"))
         self.assertEqual(
             [p.name for p in (DOCKER / "tasks").iterdir() if "fstab" in p.read_text()],
             ["mount_guard.yml"])
+
+    def test_the_standalone_guard_tag_also_creates_the_dropin_directory(self):
+        # N2: `--tags docker_data_mount_guard` must not need the directory to exist already.
+        maker = [t for t in tasks_of(DOCKER) if t.get("ansible.builtin.file", {}).get("path")
+                 == "/etc/systemd/system/docker.service.d"]
+        self.assertEqual(len(maker), 1)
+        self.assertEqual(maker[0]["ansible.builtin.file"]["state"], "directory")
+        self.assertIn("docker_data_mount_guard", maker[0].get("tags", []))
 
     def test_the_role_restarts_nothing_for_the_dropin(self):
         guard = tasks_of(DOCKER, "mount_guard.yml")
@@ -170,21 +222,57 @@ class TheKernelArguments(unittest.TestCase):
             ansible_nas_kernel_cmdline_args=defaults["ansible_nas_kernel_cmdline_args"])
         self.assertIn('GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT iommu=pt"', content)
 
-    def test_a_change_updates_grub_and_flags_a_reboot_but_never_reboots(self):
+    def test_a_change_updates_grub_and_the_role_never_reboots(self):
         handlers = {h["name"]: h for h in load(GENERAL / "handlers" / "main.yml")}
         self.assertEqual(handlers["Update GRUB"]["ansible.builtin.command"], "update-grub")
         flag = handlers["Flag reboot required"]
         self.assertEqual(flag["ansible.builtin.copy"]["dest"], "/var/run/reboot-required")
-        self.assertNotIn("reboot", [k.rsplit(".", 1)[-1] for k in flag if k.startswith("ansible.")
-                                    and k != "ansible.builtin.copy"])
-        for task in tasks_of(GENERAL):
-            if "kernel arguments" in task.get("name", ""):
-                self.assertTrue(set(task.get("notify", [])) <= set(handlers) or "notify" not in task)
+        # B3: no task or handler anywhere in the role runs a reboot (module, command or shutdown).
+        for path in (GENERAL / "tasks" / "main.yml", GENERAL / "handlers" / "main.yml"):
+            text = path.read_text()
+            self.assertNotRegex(text, r"builtin\.reboot|ansible\.builtin\.(command|shell|raw):\s*\S*(reboot|shutdown|poweroff)",
+                                path.name)
+
+    def test_both_kernel_argument_tasks_notify_update_grub_and_the_reboot_flag(self):
+        # B3: no escape hatch. Writing or removing the drop-in without update-grub never takes effect.
+        handlers = {h["name"] for h in load(GENERAL / "handlers" / "main.yml")}
+        tasks = {t["name"]: t for t in tasks_of(GENERAL) if "kernel arguments" in t.get("name", "")}
+        self.assertEqual(sorted(tasks), ["Remove the extra kernel arguments for GRUB",
+                                         "Write the extra kernel arguments for GRUB"])
+        for name, task in tasks.items():
+            self.assertEqual(sorted(task.get("notify", [])), ["Flag reboot required", "Update GRUB"], name)
+            self.assertLessEqual(set(task["notify"]), handlers, name)
+
+    def test_the_reboot_flag_is_off_by_default_and_gates_its_handler(self):
+        # B1: /var/run/reboot-required makes unattended-upgrades reboot at its set time, so it is opt-in.
+        defaults = load(GENERAL / "defaults" / "main.yml")
+        self.assertIs(defaults["ansible_nas_kernel_cmdline_flag_reboot"], False)
+        flag = next(h for h in load(GENERAL / "handlers" / "main.yml") if h["name"] == "Flag reboot required")
+        self.assertEqual(flag["when"], "ansible_nas_kernel_cmdline_flag_reboot | bool")
+
+    def test_no_default_writes_the_reboot_marker_or_arms_a_reboot(self):
+        defaults = load(GENERAL / "defaults" / "main.yml")
+        self.assertFalse(defaults["ansible_nas_kernel_cmdline_flag_reboot"])
+        self.assertFalse(defaults["ansible_nas_unattended_reboot"])
 
     def test_grub_is_left_alone_on_a_host_without_it(self):
         for task in tasks_of(GENERAL):
             if "kernel arguments" in task.get("name", ""):
                 self.assertIn("ansible_nas_grub_defaults.stat.exists", task["when"])
+
+
+class TheRunbook(unittest.TestCase):
+    RUNBOOK = (REPO / "website" / "docs" / "further-configuration" / "nas-storage-faults.md").read_text()
+
+    def test_no_scrub_start_asks_for_per_device_output_without_staying_in_the_foreground(self):
+        # N3: -d only works with -B.
+        for line in re.findall(r"btrfs scrub start\s+(-\S+)", self.RUNBOOK):
+            if "d" in line:
+                self.assertIn("B", line, line)
+        self.assertIn("btrfs scrub start /mnt/media", self.RUNBOOK)
+
+    def test_the_runbook_says_systemctl_show_drops_the_trailing_slash(self):
+        self.assertIn("without a trailing slash", self.RUNBOOK)
 
 
 if __name__ == "__main__":

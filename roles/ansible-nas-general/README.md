@@ -21,7 +21,7 @@ Every variable in `defaults/main.yml`, with its default:
 | `ansible_nas_resolved_cache_no_negative` | `true` | `Cache=no-negative` when `true`, `Cache=yes` otherwise. |
 | `ansible_nas_resolved_use_uplink_resolv_conf` | `false` | Also write a plain `/etc/resolv.conf` listing `ansible_nas_resolved_dns_servers`. |
 | `ansible_nas_kernel_cmdline_args` | `[iommu=pt]` | Extra kernel arguments, written to `/etc/default/grub.d/90-ansible-nas.cfg` and applied with `update-grub`. Empty removes the drop-in. Ignored when `/etc/default/grub` does not exist. Needs a reboot, which the role never does. |
-| `ansible_nas_kernel_cmdline_flag_reboot` | `true` | Write `/var/run/reboot-required` when that drop-in changes. With `ansible_nas_unattended_reboot` on, the host then reboots at `ansible_nas_unattended_reboot_time`; set `false` to reboot yourself. |
+| `ansible_nas_kernel_cmdline_flag_reboot` | `false` | Also write `/var/run/reboot-required` when that drop-in changes. Off, so nothing reboots the host: you reboot at a time you choose. On, and with `ansible_nas_unattended_reboot` on, the host reboots itself at `ansible_nas_unattended_reboot_time`. |
 | `ansible_nas_unattended_upgrades_enabled` | `false` | Install and turn on unattended-upgrades. |
 | `ansible_nas_unattended_reboot` | `false` | Let unattended-upgrades reboot when an update requires it. |
 | `ansible_nas_unattended_reboot_with_users` | `false` | Reboot even when users are logged in. |
