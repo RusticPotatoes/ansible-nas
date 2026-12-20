@@ -66,6 +66,12 @@
       {% endfor %}
   register: docker_systemd_config
 
+- name: Guard Docker against an unmounted data disk
+  ansible.builtin.include_tasks: mount_guard.yml
+  when: docker_data_mount_guard | bool
+  tags:
+    - docker_data_mount_guard
+
 - name: Generate Docker daemon.json
   ansible.builtin.copy:
     dest: /etc/docker/daemon.json

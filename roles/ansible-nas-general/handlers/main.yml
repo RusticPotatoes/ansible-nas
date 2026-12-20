@@ -1,0 +1,12 @@
+---
+- name: Update GRUB
+  ansible.builtin.command: update-grub
+  changed_when: true
+
+# The role never reboots; this only makes the host say a reboot is due.
+- name: Flag reboot required
+  ansible.builtin.copy:
+    dest: /var/run/reboot-required
+    mode: '0644'
+    content: "*** System restart required ***\n"
+  when: ansible_nas_kernel_cmdline_flag_reboot | bool

@@ -1,0 +1,37 @@
+---
+# The pair: the drop-in first, then nofail, so there is no moment when a missing disk is tolerated
+# at boot but Docker is not held back.
+- name: Make docker.service require the mount of its data-root
+  ansible.builtin.copy:
+    dest: "{{ docker_data_mount_dropin }}"
+    mode: '0644'
+    content: |
+      [Unit]
+      RequiresMountsFor={{ docker_daemon_json['data-root'] | default(docker_image_directory) }}
+  register: docker_mount_guard_dropin
+  tags:
+    - docker_data_mount_guard
+
+# No restart: the requirement is read when Docker next starts.
+- name: Reload systemd so it reads the drop-in # noqa no-handler
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: docker_mount_guard_dropin.changed
+  tags:
+    - docker_data_mount_guard
+    - docker_data_mount_guard_reload
+
+# Adds each option to the mount point's line unless its name is already in the options field.
+# `defaults` becomes `defaults,nofail,...`; comments and other lines are untouched.
+- name: Add nofail and a device timeout to the data mount in fstab
+  ansible.builtin.replace:
+    path: "{{ docker_data_mount_fstab }}"
+    regexp: >-
+      ^([^#\s]\S*\s+{{ item.0 | regex_escape }}/?\s+\S+\s+)(?!(?:\S*,)?{{ item.1.split('=')[0] | regex_escape }}(?:[=,]\S*)?\s)(\S+)(.*)$
+    replace: '\1\2,{{ item.1 }}\3'
+    backup: true
+  loop: "{{ docker_data_mount_points | product(docker_data_mount_options) | list }}"
+  loop_control:
+    label: "{{ item.0 }}: {{ item.1 }}"
+  tags:
+    - docker_data_mount_guard

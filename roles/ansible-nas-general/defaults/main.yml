@@ -28,6 +28,17 @@ ansible_nas_resolved_domains:
 ansible_nas_resolved_cache_no_negative: true
 ansible_nas_resolved_use_uplink_resolv_conf: false
 
+# Extra kernel command-line arguments, written as a drop-in under /etc/default/grub.d/ and applied with
+# update-grub. `iommu=pt` (IOMMU passthrough) keeps the AMD IOMMU out of the path of DMA from devices
+# that are not passed through to a guest; a PCIe SATA card whose DMA engine wedged after IO_PAGE_FAULT
+# errors dropped every drive on it at once. An empty list removes the drop-in. Needs a reboot to take
+# effect; the role does not reboot. Ignored when the host does not use GRUB.
+ansible_nas_kernel_cmdline_args:
+  - iommu=pt
+# Write /var/run/reboot-required when the drop-in changes, so the host reports a reboot is due. With
+# ansible_nas_unattended_reboot on, unattended-upgrades then reboots at ansible_nas_unattended_reboot_time.
+ansible_nas_kernel_cmdline_flag_reboot: true
+
 # Configure unattended apt updates. Automatic reboots only happen when apt
 # leaves /var/run/reboot-required behind.
 ansible_nas_unattended_upgrades_enabled: false
