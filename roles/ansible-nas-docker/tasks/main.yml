@@ -54,6 +54,8 @@
     path: /etc/systemd/system/docker.service.d
     state: directory
     mode: '0755'
+  tags:
+    - docker_data_mount_guard
 
 - name: Configure Docker service environment
   ansible.builtin.copy:
@@ -65,6 +67,12 @@
       Environment="{{ name }}={{ value }}"
       {% endfor %}
   register: docker_systemd_config
+
+- name: Guard Docker against an unmounted data disk
+  ansible.builtin.include_tasks: mount_guard.yml
+  when: docker_data_mount_guard | bool
+  tags:
+    - docker_data_mount_guard
 
 - name: Generate Docker daemon.json
   ansible.builtin.copy:

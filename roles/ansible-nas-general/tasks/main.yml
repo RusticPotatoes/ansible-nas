@@ -109,6 +109,45 @@
     - ansible_nas_configure_systemd_resolved | bool
     - ansible_nas_resolved_use_uplink_resolv_conf | bool
 
+- name: Look for the GRUB defaults file
+  ansible.builtin.stat:
+    path: /etc/default/grub
+  register: ansible_nas_grub_defaults
+
+- name: Create the GRUB drop-in directory
+  ansible.builtin.file:
+    path: /etc/default/grub.d
+    state: directory
+    mode: '0755'
+  when:
+    - ansible_nas_grub_defaults.stat.exists
+    - ansible_nas_kernel_cmdline_args | length > 0
+
+- name: Write the extra kernel arguments for GRUB
+  ansible.builtin.copy:
+    dest: /etc/default/grub.d/90-ansible-nas.cfg
+    mode: '0644'
+    content: |
+      # Managed by Ansible-NAS (ansible_nas_kernel_cmdline_args).
+      GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT {{ ansible_nas_kernel_cmdline_args | join(' ') }}"
+  notify:
+    - Update GRUB
+    - Flag reboot required
+  when:
+    - ansible_nas_grub_defaults.stat.exists
+    - ansible_nas_kernel_cmdline_args | length > 0
+
+- name: Remove the extra kernel arguments for GRUB
+  ansible.builtin.file:
+    path: /etc/default/grub.d/90-ansible-nas.cfg
+    state: absent
+  notify:
+    - Update GRUB
+    - Flag reboot required
+  when:
+    - ansible_nas_grub_defaults.stat.exists
+    - ansible_nas_kernel_cmdline_args | length == 0
+
 - name: "Permission share directories"
   ansible.builtin.file:
     path: "{{ item.path }}"

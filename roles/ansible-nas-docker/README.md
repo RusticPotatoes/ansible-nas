@@ -1,6 +1,6 @@
 # ansible-nas-docker
 
-Sets up Docker on the NAS for the other roles: installs the Python `docker` module in a virtual environment at `/opt/ansible-venv`, creates `docker_home`, adds `ansible_nas_user` to the `docker` group, and writes Docker's `daemon.json` and a systemd drop-in, restarting Docker when either changes. It runs no container itself.
+Sets up Docker on the NAS for the other roles: installs the Python `docker` module in a virtual environment at `/opt/ansible-venv`, creates `docker_home`, adds `ansible_nas_user` to the `docker` group, and writes Docker's `daemon.json` and a systemd drop-in, restarting Docker when either changes. A second drop-in and the `nofail` option on the data mount (`docker_data_mount_guard`) change nothing in the running Docker and need no restart. It runs no container itself.
 
 No port.
 
@@ -14,6 +14,10 @@ Every variable in `defaults/main.yml`, with its default:
 | `docker_home` | `/mnt/docker` | Where application data lives; most roles keep their folders under it. Worth backing up. |
 | `docker_image_directory` | `"/mnt/docker/docker-data/"` | Where Docker stores images (`data-root`). Best on a fast disk; it need not be backed up. |
 | `docker_storage_driver` | `overlay2` | Docker storage driver (`storage-driver`), for example `zfs` on a ZFS filesystem. |
+| `docker_data_mount_guard` | `true` | Keep Docker off an unmounted data disk: a `docker.service` drop-in `RequiresMountsFor=` the data-root and every mount in `docker_data_mount_points`, together with `nofail` on those mounts' `/etc/fstab` lines. The two are one switch because `nofail` alone would let Docker start on an empty folder on the root disk. Takes effect at the next boot; nothing is restarted. See [NAS storage faults](../../website/docs/further-configuration/nas-storage-faults.md). |
+| `docker_data_mount_points` | `["{{ docker_home }}"]` | Mount points whose `/etc/fstab` line gets the options below, and which `docker.service` then requires. One with no line is left alone; a trailing slash is ignored. |
+| `docker_data_mount_options` | `[nofail, x-systemd.device-timeout=30s]` | Options added to those lines, each only when its name is not already there. |
+| `docker_data_mount_fstab`, `docker_data_mount_dropin` | `/etc/fstab`, `/etc/systemd/system/docker.service.d/ansible-nas-mount.conf` | Where the guard writes; changed only by the tests. |
 | `docker_daemon_json` | see below | Content of `/etc/docker/daemon.json`, written as JSON. |
 | `docker_systemd_environment` | see below | Environment variables for the Docker service, written to `/etc/systemd/system/docker.service.d/ansible-nas.conf`. |
 | `docker_prune_enabled` | `false` | Turn on the periodic Docker clean-up, a scheduled job of the `nas_maintenance` role. |
