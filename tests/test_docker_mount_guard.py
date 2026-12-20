@@ -205,6 +205,13 @@ class TheTwoGoTogether(unittest.TestCase):
         self.assertEqual(maker[0]["ansible.builtin.file"]["state"], "directory")
         self.assertIn("docker_data_mount_guard", maker[0].get("tags", []))
 
+    def test_every_mount_guard_task_carries_the_guard_tag(self):
+        # `--tags docker_data_mount_guard` must reach the drop-in and the fstab edit inside the include.
+        include = next(t for t in tasks_of(DOCKER) if t.get("ansible.builtin.include_tasks") == "mount_guard.yml")
+        self.assertIn("docker_data_mount_guard", include["tags"])
+        for task in tasks_of(DOCKER, "mount_guard.yml"):
+            self.assertIn("docker_data_mount_guard", task["tags"], task["name"])
+
     def test_the_role_restarts_nothing_for_the_dropin(self):
         guard = tasks_of(DOCKER, "mount_guard.yml")
         for task in guard:
@@ -254,6 +261,17 @@ class TheKernelArguments(unittest.TestCase):
         defaults = load(GENERAL / "defaults" / "main.yml")
         self.assertFalse(defaults["ansible_nas_kernel_cmdline_flag_reboot"])
         self.assertFalse(defaults["ansible_nas_unattended_reboot"])
+
+    def test_the_grub_tasks_carry_their_own_narrow_tag_and_nothing_else_does(self):
+        # `--tags ansible_nas_kernel_cmdline` applies the kernel argument and nothing else in the role:
+        # the broad role tags would also change anything that has drifted on a live host. Handlers are
+        # not filtered by tags, so Update GRUB still runs when a tagged task notifies it.
+        tag = "ansible_nas_kernel_cmdline"
+        tagged = sorted(t["name"] for t in tasks_of(GENERAL) if tag in (t.get("tags") or []))
+        self.assertEqual(tagged, ["Create the GRUB drop-in directory",
+                                  "Look for the GRUB defaults file",
+                                  "Remove the extra kernel arguments for GRUB",
+                                  "Write the extra kernel arguments for GRUB"])
 
     def test_grub_is_left_alone_on_a_host_without_it(self):
         for task in tasks_of(GENERAL):
