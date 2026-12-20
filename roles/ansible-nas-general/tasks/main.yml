@@ -109,10 +109,13 @@
     - ansible_nas_configure_systemd_resolved | bool
     - ansible_nas_resolved_use_uplink_resolv_conf | bool
 
+# `--tags ansible_nas_kernel_cmdline` applies only the kernel arguments below, not the rest of the role.
 - name: Look for the GRUB defaults file
   ansible.builtin.stat:
     path: /etc/default/grub
   register: ansible_nas_grub_defaults
+  tags:
+    - ansible_nas_kernel_cmdline
 
 - name: Create the GRUB drop-in directory
   ansible.builtin.file:
@@ -122,6 +125,8 @@
   when:
     - ansible_nas_grub_defaults.stat.exists
     - ansible_nas_kernel_cmdline_args | length > 0
+  tags:
+    - ansible_nas_kernel_cmdline
 
 - name: Write the extra kernel arguments for GRUB
   ansible.builtin.copy:
@@ -136,6 +141,8 @@
   when:
     - ansible_nas_grub_defaults.stat.exists
     - ansible_nas_kernel_cmdline_args | length > 0
+  tags:
+    - ansible_nas_kernel_cmdline
 
 - name: Remove the extra kernel arguments for GRUB
   ansible.builtin.file:
@@ -147,6 +154,8 @@
   when:
     - ansible_nas_grub_defaults.stat.exists
     - ansible_nas_kernel_cmdline_args | length == 0
+  tags:
+    - ansible_nas_kernel_cmdline
 
 - name: "Permission share directories"
   ansible.builtin.file:
