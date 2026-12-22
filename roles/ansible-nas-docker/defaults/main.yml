@@ -33,6 +33,13 @@ docker_data_mount_options:
 docker_data_mount_fstab: /etc/fstab
 docker_data_mount_dropin: /etc/systemd/system/docker.service.d/ansible-nas-mount.conf
 
+# Extra OCI runtimes, merged into daemon.json's `runtimes` key (for gVisor: runsc: {path: /usr/bin/runsc}).
+# Empty by default, so a host without them is unchanged. A host that has registered a runtime by hand
+# (docker info shows it under Runtimes) must list it here, or the next apply writes daemon.json
+# without it and restarts Docker. Anything already under `runtimes` in docker_daemon_json is kept;
+# a name in both takes this variable's value.
+docker_runtimes: {}
+
 docker_systemd_environment:
   GODEBUG: "netdns=cgo"
 

@@ -18,6 +18,7 @@ Every variable in `defaults/main.yml`, with its default:
 | `docker_data_mount_points` | `["{{ docker_home }}"]` | Mount points whose `/etc/fstab` line gets the options below, and which `docker.service` then requires. One with no line is left alone; a trailing slash is ignored. |
 | `docker_data_mount_options` | `[nofail, x-systemd.device-timeout=30s]` | Options added to those lines, each only when its name is not already there. |
 | `docker_data_mount_fstab`, `docker_data_mount_dropin` | `/etc/fstab`, `/etc/systemd/system/docker.service.d/ansible-nas-mount.conf` | Where the guard writes; changed only by the tests. |
+| `docker_runtimes` | `{}` | Extra OCI runtimes merged into `daemon.json`'s `runtimes` key, for example `runsc: {path: /usr/bin/runsc}` for gVisor. A runtime registered by hand on the host must be listed here, or the next apply drops it and restarts Docker. |
 | `docker_daemon_json` | see below | Content of `/etc/docker/daemon.json`, written as JSON. |
 | `docker_systemd_environment` | see below | Environment variables for the Docker service, written to `/etc/systemd/system/docker.service.d/ansible-nas.conf`. |
 | `docker_prune_enabled` | `false` | Turn on the periodic Docker clean-up, a scheduled job of the `nas_maintenance` role. |

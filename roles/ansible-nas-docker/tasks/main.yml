@@ -77,7 +77,7 @@
 - name: Generate Docker daemon.json
   ansible.builtin.copy:
     dest: /etc/docker/daemon.json
-    content: "{{ docker_daemon_json | to_nice_json }}"
+    content: "{{ (docker_daemon_json | combine({'runtimes': (docker_daemon_json.runtimes | default({})) | combine(docker_runtimes)}) if (docker_runtimes | length > 0) else docker_daemon_json) | to_nice_json }}"
   register: docker_config
 
 - name: Restart Docker # noqa no-handler

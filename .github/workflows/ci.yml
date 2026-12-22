@@ -30,9 +30,18 @@ jobs:
         id: deps
         run: pip3 install ansible==8.7.0 yamllint==1.30.0 ansible-lint==6.14.6
 
-      - name: Ansible-lint
+      # requirements.yml pins Endora's private collection, which this runner cannot clone, and
+      # ansible-lint used to try to install all of requirements.yml (the failure on every push).
+      # Install the public requirements, stand in for the private roles, and stop ansible-lint
+      # installing anything itself (--offline). Public roles are linted exactly as before.
+      - name: Install the public requirements for lint
+        id: lintdeps
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: ansible-lint nas.yml
+        run: scripts/ci-lint-deps.sh
+
+      - name: Ansible-lint
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && steps.lintdeps.outcome == 'success' }}
+        run: ansible-lint --offline nas.yml
 
       - name: Lint yaml files
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}

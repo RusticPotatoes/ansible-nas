@@ -47,6 +47,12 @@ docker_daemon_json:
     - "1.1.1.1"
     - "1.0.0.1"
 
+# gVisor runtime, registered on the host by hand (docker info lists runsc). Declared here so the
+# apply keeps it instead of rewriting daemon.json without it and restarting Docker.
+docker_runtimes:
+  runsc:
+    path: /usr/bin/runsc
+
 # Keep Docker's image/cache sprawl under control. Volumes are not pruned.
 docker_prune_enabled: true
 docker_prune_interval: "Sun *-*-* 04:30:00"
@@ -399,6 +405,7 @@ samba_extra_shares:
     browseable: yes
     path: /mnt/archive/timemachine
     directory_mode: "0700"
+    permission_mode: "0700"
     force_directory_mode: "0700"
     create_mode: "0600"
     force_create_mode: "0600"
