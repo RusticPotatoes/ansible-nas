@@ -33,6 +33,7 @@ def render(**overrides):
     variables.update(overrides)
     env = jinja2.Environment()
     env.filters["bool"] = bool  # Ansible's `bool` filter; the values here are real booleans
+    env.filters["quote"] = lambda value: shlex.quote(str(value))  # and its `quote` filter
     return env.from_string(TEMPLATE.read_text(encoding="utf-8")).render(**variables)
 
 
