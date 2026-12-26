@@ -61,6 +61,16 @@
     (tailscale_prefs.stdout | from_json).OperatorUser | default('') != tailscale_operator
   changed_when: true
 
+- name: Set whether Tailscale may rewrite this machine's DNS
+  # Off (the default) hands /etc/resolv.conf back to its owner: tailscaled restores the copy it
+  # saved in /etc/resolv.pre-tailscale-backup.conf when it stops managing DNS.
+  ansible.builtin.command:
+    cmd: "tailscale set --accept-dns={{ tailscale_accept_dns | bool | lower }}"
+  when: >-
+    tailscale_prefs.rc != 0 or
+    (tailscale_prefs.stdout | from_json).CorpDNS | default(true) != (tailscale_accept_dns | bool)
+  changed_when: true
+
 - name: Read whether this machine is on the tailnet now
   ansible.builtin.command:
     cmd: tailscale status --json

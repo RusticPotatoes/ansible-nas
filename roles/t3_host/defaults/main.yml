@@ -50,6 +50,17 @@ t3_tailscale_serve: false
 t3_linked_environments: false
 t3_version: "0.1.7"
 
+# Memory limits for the slice T3 Code puts every agent run in (app-t3code-agents.slice). T3 sets
+# its own at each start, from the machine's RAM (about 81% high and 87% max: 27.2 GB and 29.3 GB
+# on the 31 GiB NAS). That is so close to the whole machine that a runaway agent script thrashes
+# the host (load 364, tailscaled and Pi-hole starved) instead of being killed: incident 26 Dec
+# 2026, an agent read whole lab folders into memory (26 GB). These lower caps make the kernel
+# reclaim at the high mark and OOM-kill inside the slice at the max mark, so the host survives.
+# T3 Code's own server is in another slice and is not capped here. Set either to "" to leave
+# T3's own value alone. Whole gigabytes with a G (10G), nothing else.
+t3_agents_memory_high: "10G"
+t3_agents_memory_max: "12G"
+
 # OpenCode: T3 Code's provider for local models served by Ollama. Pinned, because its installer's
 # "latest" can lag behind the real latest release. Off: OpenCode is left alone.
 t3_opencode_enabled: true

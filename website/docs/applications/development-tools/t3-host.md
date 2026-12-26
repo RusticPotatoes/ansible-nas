@@ -58,3 +58,12 @@ Ollama servers it offers (OpenAI-compatible `/v1` addresses); the first model of
 the default. The default points at `nas.home.arpa`. To add a laptop's Ollama as an extra choice,
 append it to the list in your inventory: it is only there while the laptop is awake. OpenCode's
 installer can lag behind the latest release, so the version is pinned here rather than "latest".
+
+## Memory cap for the agents
+
+T3 Code runs every agent in `app-t3code-agents.slice` and sets that slice's memory limits itself
+at each start, to about 81% (high) and 87% (max) of the machine's RAM. On a 31 GiB host that is
+27 GB and 29 GB, so one runaway agent script thrashes the whole machine instead of being killed.
+`t3_agents_memory_high` (`10G`) and `t3_agents_memory_max` (`12G`) lower them: the role caps the
+running slice now and again after each T3 start (a `t3code.service.d/zz-agents-slice-limits.conf`
+drop-in). Set either to `""` to leave T3's own value alone.

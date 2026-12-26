@@ -12,3 +12,14 @@ tailscale_auth_key: ""
 # The user allowed to change Tailscale's settings without sudo: T3 Code's service runs as this
 # user and configures `tailscale serve` itself.
 tailscale_operator: "{{ ansible_user_id }}"
+
+# Whether Tailscale may rewrite the machine's DNS (MagicDNS names such as xps.<tailnet>.ts.net
+# resolve on this machine). Off, Tailscale never touches /etc/resolv.conf, so ansible-nas's own
+# file (role ansible-nas-general) stays the only owner and a tailscaled restart cannot lose the
+# upstream resolvers. Incident 26 Dec 2026: tailscaled was killed by its own deadlock watchdog
+# (exit 2) while the host thrashed; it left /etc/resolv.conf pointing at itself (100.100.100.100),
+# and the restarted daemon found no base DNS (it took systemd's `resolvconf` symlink for
+# openresolv, "dns: using openresolv mode"), logged "forward: no upstream resolvers set" and
+# answered SERVFAIL to everything on the NAS. Set true per machine in its inventory if it needs
+# MagicDNS names and its resolv.conf is systemd-resolved's stub (the usual Ubuntu setup).
+tailscale_accept_dns: false

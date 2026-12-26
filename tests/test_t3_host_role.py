@@ -72,6 +72,19 @@ class TheRole(unittest.TestCase):
                   and "settings.json" in str(t["ansible.builtin.copy"].get("dest"))]
         self.assertIn("'opencode'", writes[0]["ansible.builtin.copy"]["content"])
 
+    def test_the_agents_slice_is_capped_well_below_the_machine(self):
+        self.assertEqual(self.defaults["t3_agents_memory_high"], "10G")
+        self.assertEqual(self.defaults["t3_agents_memory_max"], "12G")
+        dropin = [t for t in self.tasks if "zz-agents-slice-limits.conf" in str(t.get("ansible.builtin.copy", ""))]
+        self.assertEqual(len(dropin), 1)
+        content = dropin[0]["ansible.builtin.copy"]["content"]
+        self.assertIn("ExecStartPost=-", content)  # a failure never stops T3
+        self.assertIn("set-property --runtime app-t3code-agents.slice", content)
+        self.assertIn("t3_agents_memory_max", content)
+        now = [t for t in self.tasks if "Cap the running" in t["name"]]
+        self.assertEqual(len(now), 1)
+        self.assertNotIn("sudo", str(now[0]))
+
     def test_the_play_runs_as_the_user(self):
         play = self.playbook[0]
         self.assertFalse(play.get("become", False))

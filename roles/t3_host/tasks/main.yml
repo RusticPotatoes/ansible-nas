@@ -236,6 +236,51 @@
           Environment=PATH={{ t3_bin_directory }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
       notify: Restart T3 Code
 
+    # T3 Code creates app-t3code-agents.slice itself at each start, with runtime drop-ins in
+    # /run/user/<uid>/systemd/user.control that outrank any file we could write. So the cap is
+    # set again after T3 is up: a drop-in runs it once the port answers (the zz- name sorts after
+    # serve-port-check.conf and its t3-wait-port), and a task applies it to the running slice now,
+    # with no restart. Both are skipped when a limit is "".
+    - name: Cap the agents' slice again each time T3 Code starts (T3 sets its own at start)
+      ansible.builtin.copy:
+        dest: "{{ t3_unit_directory }}/t3code.service.d/zz-agents-slice-limits.conf"
+        mode: "0644"
+        content: |
+          # Managed by ansible-nas (t3_host). Incident 26 Dec 2026: T3's own caps (81% and 87% of
+          # RAM) let a runaway agent script thrash the host. Leading "-" so a failure never stops T3.
+          [Service]
+          ExecStartPost=-/usr/bin/systemctl --user set-property --runtime app-t3code-agents.slice MemoryHigh={{ t3_agents_memory_high }} MemoryMax={{ t3_agents_memory_max }}
+      when:
+        - t3_agents_memory_high | length > 0
+        - t3_agents_memory_max | length > 0
+      register: t3_agents_slice_dropin
+
+    - name: Read the running agents' slice limits
+      ansible.builtin.command:
+        cmd: systemctl --user show app-t3code-agents.slice -p MemoryHigh -p MemoryMax --value
+      register: t3_agents_slice_now
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      when:
+        - t3_agents_memory_high | length > 0
+        - t3_agents_memory_max | length > 0
+
+    - name: Cap the running agents' slice now, with no restart
+      ansible.builtin.command:
+        cmd: >-
+          systemctl --user set-property --runtime app-t3code-agents.slice
+          MemoryHigh={{ t3_agents_memory_high }} MemoryMax={{ t3_agents_memory_max }}
+      when:
+        - t3_agents_memory_high | length > 0
+        - t3_agents_memory_max | length > 0
+        - t3_agents_slice_now.rc == 0
+        - t3_agents_slice_now.stdout_lines | length == 2
+        - >-
+          (t3_agents_slice_now.stdout_lines[0] | int) != (t3_agents_memory_high | regex_replace('G$', '') | int * 1073741824)
+          or (t3_agents_slice_now.stdout_lines[1] | int) != (t3_agents_memory_max | regex_replace('G$', '') | int * 1073741824)
+      changed_when: true
+
     - name: Open the service to the local network, or keep it on this machine only
       ansible.builtin.lineinfile:
         path: "{{ t3_home_directory }}/service.env"

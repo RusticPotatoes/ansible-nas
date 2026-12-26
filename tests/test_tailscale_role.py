@@ -50,6 +50,13 @@ class TheRole(unittest.TestCase):
         self.assertIn("tailscale_auth_key", str(joins[0]["when"]))
         self.assertTrue(joins[0]["no_log"])
 
+    def test_tailscale_never_rewrites_resolv_conf_unless_a_machine_asks(self):
+        self.assertIs(self.defaults["tailscale_accept_dns"], False)
+        sets = [t for t in self.tasks if "--accept-dns=" in str(t.get("ansible.builtin.command", ""))]
+        self.assertEqual(len(sets), 1)
+        self.assertIn("tailscale_accept_dns", str(sets[0]["ansible.builtin.command"]))
+        self.assertIn("CorpDNS", str(sets[0]["when"]))  # idempotent: only when it differs
+
     def test_the_t3_play_finds_the_classic_sudo_like_the_builders_play(self):
         names = [t["name"] for t in self.play.get("pre_tasks", [])]
         self.assertIn("Find the classic sudo", names)

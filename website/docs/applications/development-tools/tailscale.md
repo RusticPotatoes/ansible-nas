@@ -29,3 +29,12 @@ key in `vault.yml` as `tailscale_auth_key` and the role joins for you.
 
 Link the machine from another T3 Code at `https://<machine>.<tailnet>.ts.net`; the playbook's
 report shows the name.
+
+## DNS stays with the machine
+
+`tailscale_accept_dns` (default `false`) keeps Tailscale from rewriting `/etc/resolv.conf`, so the
+file ansible-nas writes stays the only owner and a `tailscaled` restart cannot lose the upstream
+resolvers (26 Dec 2026: the restarted daemon found none and answered SERVFAIL to every lookup).
+The cost: this machine does not resolve MagicDNS names. Other devices still reach it by name, and
+you can still use its `100.x` address. Set `tailscale_accept_dns=true` in the machine's
+`inventories/t3.ini` entry only where its `resolv.conf` is systemd-resolved's stub.
