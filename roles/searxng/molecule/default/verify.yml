@@ -1,0 +1,22 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - ansible.builtin.include_vars:
+        file: ../../defaults/main.yml
+
+    - name: Get container state
+      community.docker.docker_container_info:
+        name: "{{ searxng_container_name }}"
+      register: result
+
+    - name: Check SearXNG is running, locked down and on loopback only
+      ansible.builtin.assert:
+        that:
+          - result.container['State']['Status'] == "running"
+          - result.container['State']['Restarting'] == false
+          - result.container['HostConfig']['ReadonlyRootfs'] == true
+          - result.container['HostConfig']['CapDrop'] == ["ALL"]
+          - result.container['HostConfig']['PidsLimit'] == 128
+          - result.container['HostConfig']['PortBindings']['8080/tcp'][0]['HostIp'] == "127.0.0.1"

@@ -1,0 +1,90 @@
+---
+- name: Start SearXNG
+  block:
+    - name: Check the SearXNG secret key is set
+      ansible.builtin.assert:
+        that:
+          - searxng_secret_key | length >= 32
+        fail_msg: "Set vault_searxng_secret_key (32+ characters) in vault.yml before enabling SearXNG."
+        quiet: true
+      no_log: true
+
+    - name: Create SearXNG directory
+      ansible.builtin.file:
+        path: "{{ searxng_data_directory }}"
+        state: directory
+        mode: "0755"
+
+    # The secret is in this file, so it is readable only by the uid the container runs as.
+    - name: SearXNG settings
+      ansible.builtin.template:
+        src: settings.yml.j2
+        dest: "{{ searxng_data_directory }}/settings.yml"
+        owner: "{{ searxng_user_id }}"
+        group: "{{ searxng_group_id }}"
+        mode: "0400"
+      no_log: true
+      register: searxng_settings_result
+
+    - name: Create SearXNG network
+      community.docker.docker_network:
+        name: "{{ searxng_network_name }}"
+
+    - name: SearXNG Docker Container
+      community.docker.docker_container:
+        name: "{{ searxng_container_name }}"
+        image: "{{ searxng_image_name }}@{{ searxng_image_digest }}"
+        pull: "{{ docker_container_pull | default(true) }}"
+        # A changed settings file restarts the container: it reads the file once at start.
+        restart: "{{ searxng_settings_result is changed }}"
+        user: "{{ searxng_user_id }}:{{ searxng_group_id }}"
+        volumes:
+          - "{{ searxng_data_directory }}/settings.yml:/etc/searxng/settings.yml:ro"
+        env:
+          SEARXNG_SETTINGS_PATH: /etc/searxng/settings.yml
+        published_ports:
+          - "{{ searxng_bind_address }}:{{ searxng_port }}:8080"
+        networks:
+          - name: "{{ searxng_network_name }}"
+        tmpfs:
+          - /tmp
+          - /var/cache/searxng
+        read_only: true
+        cap_drop: [ALL]
+        security_opts: [no-new-privileges:true]
+        memory: "{{ searxng_memory }}"
+        cpus: "{{ searxng_cpus }}"
+        pids_limit: "{{ searxng_pids_limit }}"
+        log_driver: local
+        log_options:
+          max-size: "{{ searxng_log_max_size }}"
+          max-file: "{{ searxng_log_max_file }}"
+        restart_policy: unless-stopped
+        # Pinned by digest: Watchtower has nothing newer to fetch and must not touch it.
+        labels:
+          com.centurylinklabs.watchtower.enable: "false"
+      register: docker_container_result
+      until: docker_container_result is succeeded
+      retries: "{{ docker_container_pull_retries }}"
+      delay: "{{ docker_container_pull_delay }}"
+  when: searxng_enabled is true
+
+# Rollback: searxng_enabled false and the same tag. It keeps no state, so removing the
+# container, the network and the settings file loses nothing.
+- name: Stop SearXNG
+  block:
+    - name: Stop SearXNG container
+      community.docker.docker_container:
+        name: "{{ searxng_container_name }}"
+        state: absent
+
+    - name: Remove SearXNG network
+      community.docker.docker_network:
+        name: "{{ searxng_network_name }}"
+        state: absent
+
+    - name: Remove SearXNG settings
+      ansible.builtin.file:
+        path: "{{ searxng_data_directory }}/settings.yml"
+        state: absent
+  when: searxng_enabled is false

@@ -1,0 +1,42 @@
+---
+searxng_enabled: false
+# Never routed through Traefik, Tailscale or the LAN: the container publishes on loopback only.
+searxng_available_externally: false
+
+# directories
+searxng_data_directory: "{{ docker_home }}/searxng"
+
+# network
+searxng_bind_address: "127.0.0.1"
+searxng_port: "8890"
+searxng_network_name: "searxng"
+
+# docker
+# Pinned by the digest of the multi-arch index (read 26 Dec 2026 from `latest`), so the image
+# never moves under the container. To update, read a new digest and change it here.
+searxng_container_name: "searxng"
+searxng_image_name: "searxng/searxng"
+searxng_image_digest: "sha256:65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b"
+# The image runs as this uid/gid; the settings file is readable by it alone.
+searxng_user_id: "977"
+searxng_group_id: "977"
+
+# specs
+searxng_memory: 512m
+searxng_cpus: 1.0
+searxng_pids_limit: 128
+# Docker `local` log driver, small and bounded. Queries arrive only in POST bodies.
+searxng_log_max_size: 5m
+searxng_log_max_file: "2"
+
+# search
+searxng_engines:
+  - duckduckgo
+  - mojeek
+  - wikipedia
+searxng_request_timeout: 3.0
+searxng_max_request_timeout: 4.0
+
+# Secret. Set vault_searxng_secret_key (32 or more characters) in vault.yml before enabling.
+# Make one with `openssl rand -hex 32`, written straight into the vault, never printed.
+searxng_secret_key: "{{ vault_searxng_secret_key | default('') }}"

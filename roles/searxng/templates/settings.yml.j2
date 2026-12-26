@@ -1,0 +1,25 @@
+# Managed by Ansible (role searxng). Do not edit by hand.
+use_default_settings:
+  engines:
+    keep_only:
+{% for engine in searxng_engines %}
+      - {{ engine }}
+{% endfor %}
+
+general:
+  debug: false
+
+server:
+  limiter: false
+  image_proxy: false
+  secret_key: "{{ searxng_secret_key }}"
+
+search:
+  formats:
+    - json
+  autocomplete: ""
+  default_lang: en
+
+outgoing:
+  request_timeout: {{ searxng_request_timeout }}
+  max_request_timeout: {{ searxng_max_request_timeout }}

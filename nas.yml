@@ -277,6 +277,11 @@
         - kokoro-fastapi
         - ai
 
+    - role: searxng
+      tags:
+        - searxng
+        - ai
+
     - role: faster-whisper
       tags:
         - faster-whisper
