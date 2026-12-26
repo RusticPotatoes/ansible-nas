@@ -617,6 +617,10 @@
       tags:
         - nas_maintenance
 
+    - role: nas_apply
+      tags:
+        - nas_apply
+
     - role: wireshark
       tags:
         - wireshark

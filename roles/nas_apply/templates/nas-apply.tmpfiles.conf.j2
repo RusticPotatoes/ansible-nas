@@ -1,0 +1,5 @@
+# Managed by Ansible (nas_apply). The lock is shared by the timer, `make run` on the NAS and
+# `make run-remote` (over ssh); it is not in a sticky world-writable folder, so the kernel's
+# protected_regular does not stop the control group from opening it.
+d {{ nas_apply_run_dir }} 0770 {{ nas_apply_user }} {{ nas_apply_ctl_group }} -
+f {{ nas_apply_run_dir }}/apply.lock 0660 {{ nas_apply_user }} {{ nas_apply_ctl_group }} -

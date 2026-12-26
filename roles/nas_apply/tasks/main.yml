@@ -1,0 +1,90 @@
+---
+- name: Check the runner has what it needs
+  ansible.builtin.assert:
+    that: nas_apply_remote | length > 0
+    fail_msg: "Set nas_apply_remote (the repository the runner reads) first."
+  when: nas_apply_enabled
+
+- name: Set up the runner
+  when: nas_apply_enabled
+  become: true
+  block:
+    - name: Create the control group
+      ansible.builtin.group:
+        name: "{{ nas_apply_ctl_group }}"
+        system: true
+
+    - name: Create the runner's account (no login, no ssh keys)
+      ansible.builtin.user:
+        name: "{{ nas_apply_user }}"
+        group: "{{ nas_apply_ctl_group }}"
+        system: true
+        shell: /usr/sbin/nologin
+        home: "{{ nas_apply_home }}"
+        create_home: false
+
+    - name: Let the listed users pause the runner (they can stop it, never start or widen a run)
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: "{{ nas_apply_ctl_group }}"
+        append: true
+      loop: "{{ nas_apply_ctl_members }}"
+
+    - name: Create the runner's folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ nas_apply_user }}"
+        group: "{{ nas_apply_ctl_group }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ nas_apply_layout }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Create the config and credential folders (the owner puts the key and vault in by hand)
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ nas_apply_config_dir }}", mode: "0755" }
+        - { path: "{{ nas_apply_credstore_dir }}", mode: "0700" }
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Install the runner
+      ansible.builtin.copy:
+        src: nas-apply
+        dest: /usr/local/sbin/nas-apply
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the config, the run folder's rules, the units and the sudoers entry
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+        validate: "{{ item.validate | default(omit) }}"
+      loop:
+        - { src: config.ini.j2, dest: "{{ nas_apply_config_dir }}/config.ini", mode: "0644" }
+        - { src: nas-apply.tmpfiles.conf.j2, dest: /etc/tmpfiles.d/nas-apply.conf, mode: "0644" }
+        - { src: nas-apply.service.j2, dest: /etc/systemd/system/nas-apply.service, mode: "0644" }
+        - { src: nas-apply.timer.j2, dest: /etc/systemd/system/nas-apply.timer, mode: "0644" }
+        - { src: nas-apply.sudoers.j2, dest: /etc/sudoers.d/nas-apply, mode: "0440", validate: "visudo -cf %s" }
+      loop_control:
+        label: "{{ item.dest }}"
+      notify:
+        - Create the runner's run folder and lock
+        - Reload systemd for the nas-apply units
+
+    - name: Keep the timer running
+      ansible.builtin.systemd:
+        name: nas-apply.timer
+        state: started
+        enabled: true
+        daemon_reload: true

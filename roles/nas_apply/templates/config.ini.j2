@@ -1,0 +1,12 @@
+# Managed by Ansible (nas_apply). Read by the runner; holds no secret.
+[nas-apply]
+home = {{ nas_apply_home }}
+remote = {{ nas_apply_remote }}
+branch = {{ nas_apply_branch }}
+allowed_signers = {{ nas_apply_config_dir }}/allowed_signers
+lock = {{ nas_apply_run_dir }}/apply.lock
+ansible_playbook = {{ nas_apply_home }}/private/venv/bin/ansible-playbook
+inventory = inventories/auto-apply.ini
+playbook = nas.yml
+mode = {{ nas_apply_mode }}
+git_ssh_command = ssh -i {{ nas_apply_home }}/private/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes

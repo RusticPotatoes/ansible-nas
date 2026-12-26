@@ -1,0 +1,34 @@
+---
+# nas_apply: the NAS applies the owner's signed tags by itself (see README.md). Off by default:
+# the owner turns it on by hand once the one-time steps are done.
+nas_apply_enabled: false
+
+# check-only runs every check and says what it would change; apply also applies.
+nas_apply_mode: check-only
+
+# The tracked repository the runner reads (a read-only deploy key) and its branch. Set the remote
+# in the owner's group_vars: it is not written here.
+nas_apply_remote: ""
+nas_apply_branch: develop
+
+# The runner's own account. Its group, the control group, owns the lock and the control folder:
+# members (agents) can pause a run or hold the lock, never approve, clear or apply one.
+nas_apply_user: nas-apply
+nas_apply_ctl_group: nas-apply-ctl
+nas_apply_ctl_members:
+  - "{{ ansible_nas_user }}"
+
+nas_apply_home: /var/lib/nas-apply
+nas_apply_run_dir: /run/nas-apply
+nas_apply_config_dir: /etc/nas-apply
+nas_apply_credstore_dir: /etc/credstore
+
+# The runner's folders and their modes. private/ (clone, venv, logs, state, latch) is the
+# account's alone; control/ (the pause file) and status.txt are for the control group.
+nas_apply_layout:
+  - path: "{{ nas_apply_home }}"
+    mode: "0750"
+  - path: "{{ nas_apply_home }}/private"
+    mode: "0700"
+  - path: "{{ nas_apply_home }}/control"
+    mode: "0770"

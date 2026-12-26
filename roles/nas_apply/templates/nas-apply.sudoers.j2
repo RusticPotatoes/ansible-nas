@@ -1,0 +1,3 @@
+# Managed by Ansible (nas_apply). No human or agent can become this account; it is root-equivalent
+# by design (nas.yml runs as root), so the guard is who can change what it runs (signed tags).
+{{ nas_apply_user }} ALL=(root) NOPASSWD: ALL

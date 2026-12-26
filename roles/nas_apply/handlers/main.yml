@@ -1,0 +1,8 @@
+---
+- name: Create the runner's run folder and lock
+  ansible.builtin.command: systemd-tmpfiles --create /etc/tmpfiles.d/nas-apply.conf
+  changed_when: true
+
+- name: Reload systemd for the nas-apply units
+  ansible.builtin.systemd:
+    daemon_reload: true

@@ -1,13 +1,25 @@
 INVENTORY ?= inventories/inventory.ini
 PLAYBOOK ?= nas.yml
 VAULT_FILE ?= vault.yml
-VAULT_PASSWORD_FILE ?= vault_password.txt
+# By hand on the NAS the vault password is asked for (no password file is kept there);
+# run-remote reads it from the macOS Keychain; the scheduled runner gets it as a credential.
+VAULT_ARGS ?= --ask-vault-pass
+# The one lock the scheduled runner, `make run` on the NAS and `make run-remote` all take (the
+# role's tmpfiles rule creates it). Before the nas_apply role is installed the file is not there
+# yet: the first install runs `make run-remote TAGS=nas_apply LOCKCMD=` (no lock).
+NAS_HOST ?= nas.home.arpa
+NAS_LOCK ?= /run/nas-apply/apply.lock
+LOCKCMD ?= flock -n $(NAS_LOCK)
+# From another machine the NAS takes the lock over ssh, so a laptop never calls flock itself.
+# Not written as $(MAKE) in the recipe: `make -n run` then only shows the line, never takes the lock.
+RUN_STEPS = $(MAKE) --no-print-directory run-steps TAGS="$(TAGS)"
+REMOTE_LOCKCMD = $(if $(filter command line,$(origin LOCKCMD)),$(LOCKCMD),misc/with-nas-lock.sh $(NAS_HOST) $(NAS_LOCK) --)
 
-.PHONY: deploy syntax tags run run-remote venv t3 builders
+.PHONY: deploy syntax tags run run-steps run-remote venv t3 builders
 
 # Where the ansible commands come from: the system's (empty, on the NAS) or the venv's.
 BIN ?=
-PLAY = $(BIN)ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) --vault-password-file $(VAULT_PASSWORD_FILE)
+PLAY = $(BIN)ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) $(VAULT_ARGS)
 
 # One step for a change: pull, install the pinned roles and collections, a dry run of TAGS
 # showing what would change, then apply only on a yes. EXTRA passes more flags; by default -K,
@@ -16,6 +28,9 @@ PLAY = $(BIN)ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) --va
 EXTRA ?= -K
 run:
 	@test -n "$(TAGS)" || { echo "usage: make run TAGS=openbao,pihole"; exit 1; }
+	$(LOCKCMD) $(RUN_STEPS)
+
+run-steps:
 	git pull --ff-only
 	$(BIN)ansible-galaxy collection install -r requirements.yml --force
 	$(BIN)ansible-galaxy role install -r requirements.yml
@@ -29,7 +44,7 @@ run:
 #   make run-remote TAGS=openbao,pihole
 run-remote: venv
 	@test -f $(VAULT_FILE) || { echo "copy the encrypted vault.yml here first: scp nas.home.arpa:ansible-nas/vault.yml ."; exit 1; }
-	$(MAKE) run INVENTORY=inventories/remote.ini VAULT_PASSWORD_FILE=misc/vault-pass-keychain.sh BIN=.venv/bin/
+	$(MAKE) run INVENTORY=inventories/remote.ini VAULT_ARGS="--vault-password-file misc/vault-pass-keychain.sh" BIN=.venv/bin/ LOCKCMD="$(REMOTE_LOCKCMD)"
 
 # T3 Code remotes: Node.js, the Claude, Codex and Antigravity CLIs and T3 Code's service on every
 # machine in the [t3] group of inventories/t3.ini (git-ignored; see
@@ -71,15 +86,15 @@ venv: .venv/bin/ansible-playbook
 	@touch $@
 
 deploy:
-	ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) --vault-password-file $(VAULT_PASSWORD_FILE)
+	ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) $(VAULT_ARGS)
 
 syntax:
-	ansible-playbook -i $(INVENTORY) --syntax-check $(PLAYBOOK) -e @$(VAULT_FILE) --vault-password-file $(VAULT_PASSWORD_FILE)
+	ansible-playbook -i $(INVENTORY) --syntax-check $(PLAYBOOK) -e @$(VAULT_FILE) $(VAULT_ARGS)
 
 tags:
-	ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) --vault-password-file $(VAULT_PASSWORD_FILE) --tags "$(TAGS)"
+	ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) $(VAULT_ARGS) --tags "$(TAGS)"
 decrypt:
-	ansible-vault decrypt $(VAULT_FILE) --vault-password-file $(VAULT_PASSWORD_FILE)
+	ansible-vault decrypt $(VAULT_FILE) $(VAULT_ARGS)
 
 encrypt:
-	ansible-vault encrypt $(VAULT_FILE) --vault-password-file $(VAULT_PASSWORD_FILE)
+	ansible-vault encrypt $(VAULT_FILE) $(VAULT_ARGS)

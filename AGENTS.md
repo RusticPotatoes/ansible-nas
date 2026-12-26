@@ -45,8 +45,10 @@ lint rules; the rest are for the branch's description.
    systemd unit sets `User={{ ansible_nas_user }}`. As root it cannot load `community.docker`
    and the rest. Rule `nas-playbook-user`.
 3. **The vault's password is not always on the NAS.** From a laptop it comes from the owner's
-   keychain (`misc/vault-pass-keychain.sh`); `vault_password.txt` exists only in the NAS's own
-   checkout. A job on the NAS that needs the vault reads it there, and the branch says so.
+   keychain (`misc/vault-pass-keychain.sh`); by hand on the NAS `make run` asks for it
+   (`--ask-vault-pass`, no password file is kept in a checkout); the scheduled runner (`nas_apply`)
+   gets it as a systemd credential from `/etc/credstore`. A job on the NAS that needs the vault
+   says in the branch where it gets the password.
 4. **A database takes its first credentials once.** MongoDB (`MONGODB_INITDB_*`), PostgreSQL
    (`POSTGRES_PASSWORD`) and MariaDB or MySQL root passwords are applied only when the data
    folder is empty. Changing such a variable later does not change the database, and every role
