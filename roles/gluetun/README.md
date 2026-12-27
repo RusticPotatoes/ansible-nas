@@ -27,7 +27,7 @@ Every variable in `defaults/main.yml`, with its default:
 | `gluetun_ansible_playbook` | `"{{ playbook_dir }}/nas.yml"` | Playbook the repair runs. |
 | `gluetun_ansible_inventory` | `"{{ inventory_file \| default(playbook_dir + '/inventories/inventory.ini') }}"` | Inventory the repair uses. |
 | `gluetun_ansible_vault_file` | `"{{ playbook_dir }}/vault.yml"` | Encrypted vars file the repair loads. |
-| `gluetun_ansible_vault_password_file` | `"{{ playbook_dir }}/vault_password.txt"` | Password file for it. |
+| `gluetun_ansible_vault_password_file` | `/etc/credstore/nas-apply.vault-pass` | Password file for it: the root-only credential the scheduled runner uses, which the owner puts there once by hand. |
 | `gluetun_config_directory` | `"/{{ docker_home }}/gluetun"` | Holds `wireguard/` (the tunnel's config, mounted at `/gluetun/wireguard/`) and `auth/` (the control server's auth config). |
 | `gluetun_http_port` | `"8000:8000"` | Host:container port of the control server. |
 | `gluetun_dns_port` | `53` | Gluetun's internal DNS port; not published by the tasks. |

@@ -1,0 +1,11 @@
+# Managed by Ansible (nas_apply). noqa: nas-scheduled-job: the runner's own timer; a system timer is the point (a user timer would give every agent root), owner decision 26 Dec 2026
+[Unit]
+Description=Run the house settings runner every day
+
+[Timer]
+OnCalendar=*-*-* 02:40:00 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

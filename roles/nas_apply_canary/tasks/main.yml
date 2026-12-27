@@ -1,0 +1,32 @@
+---
+- name: Keep the canary file in step
+  when: nas_apply_canary_enabled | bool
+  block:
+    - name: Create the canary folder
+      ansible.builtin.file:
+        path: "{{ nas_apply_canary_directory }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Write the canary file
+      ansible.builtin.copy:
+        content: "{{ nas_apply_canary_text }}"
+        dest: "{{ nas_apply_canary_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+- name: Remove the canary
+  when: not (nas_apply_canary_enabled | bool)
+  block:
+    - name: Remove the canary file
+      ansible.builtin.file:
+        path: "{{ nas_apply_canary_path }}"
+        state: absent
+
+    - name: Remove the canary folder
+      ansible.builtin.file:
+        path: "{{ nas_apply_canary_directory }}"
+        state: absent

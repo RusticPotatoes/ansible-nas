@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""nas-apply: converge the house to the owner's last signed tag, and only that.
+
+    nas-apply run      [--config FILE]   the scheduled run (the timer's ExecStart)
+    nas-apply clear    [--config FILE]   the owner lifts the latch after a stop in the apply phase
+    nas-apply baseline COMMIT            the owner records the commit the house is already at
+
+Order of a run (stop at the first failure; each stop says whether anything changed):
+  lock, pause, latch, fetch (no local ref moves), verify the newest approved/* tag, hold check
+  on applied..T, syntax check, check, backstop, apply in a detached worktree at T, second check.
+  `applied` moves to T only after a clean finish. See website/docs/applications/ for the owner's
+  steps; the plan and ruling live with the Endora research notes.
+
+The tag is the trust root: its signature must verify against the root-owned allowed-signers file,
+its signed `tag` header must equal its ref name, its commit must be on origin/<branch>, and it
+must be `applied` or a descendant of it. Python standard library only, apart from PyYAML (in the
+runner's venv) to read the tracked auto-apply.yml.
+"""
+
+import argparse
+import configparser
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+PREFIX = "refs/nas-apply/tags/"
+TAGS = "approved/"
+SIGNATURE = "-----BEGIN SSH SIGNATURE-----"
+# Outside roles/<auto role>/, only these folders may change without the owner's hand.
+OPEN_FOLDERS = ("docs/", "website/", "tests/")
+OK, STOPPED, HELD, LATCHED = 0, 1, 2, 3
+# Tags more than one role carries (or that Ansible treats specially): never skipped, and never the
+# one tag an auto role is selected by. `--skip-tags` wins over `--tags` and over `always`, so a
+# shared tag in it would silently skip other roles (ruling fix 3).
+SHARED_TAGS = {"always", "ai", "gluetun", "ansible-nas", "skip_ansible_lint", "samba"}
+# The backstop (check JSON, stricter only): modules that change the host rather than an application,
+# modules whose effect check mode cannot show, folders no unattended write may touch.
+HOST_CHANGING = {
+    "reboot", "mount", "sysctl", "ufw", "iptables", "ip6tables", "firewalld", "nmcli", "user",
+    "group", "authorized_key", "parted", "filesystem", "lvol", "lvg", "systemd", "systemd_service",
+    "service", "sysvinit", "cron", "apt", "apt_key", "apt_repository", "deb822_repository",
+    "package", "pip", "docker_network",
+}
+COMMANDS = {"command", "shell", "raw", "script"}
+SYSTEM_FOLDERS = ("/etc", "/usr", "/boot", "/run", "/var/lib/nas-apply")
+SECRET_MIN = 8  # a vault string of this many characters or more must not reach a log
+
+
+class Stop(Exception):
+    """End the run with this plain line (and exit code); the status file says it."""
+
+    def __init__(self, line, code=STOPPED, latch=None):
+        super().__init__(line)
+        self.line, self.code, self.latch = line, code, latch
+
+
+def plural(n, one, many):
+    return f"{n} {one if n == 1 else many}"
+
+
+def load_config(path):
+    parser = configparser.ConfigParser()
+    if not parser.read(path):
+        raise SystemExit(f"nas-apply: cannot read config {path}")
+    section = parser["nas-apply"]
+    cfg = dict(section)
+    for needed in ("home", "remote", "branch", "allowed_signers", "lock", "ansible_playbook",
+                   "inventory", "playbook", "mode"):
+        if needed not in cfg:
+            raise SystemExit(f"nas-apply: config lacks {needed}")
+    # The callback keeps an allowlist of fields (callback_plugins/nas_apply_json.py): no invocation,
+    # module arguments, diff, environment, output or message ever reaches the logs.
+    cfg.setdefault("stdout_callback", "nas_apply_json")
+    return cfg
+
+
+class Runner:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.home = cfg["home"]
+        self.private = os.path.join(self.home, "private")
+        self.state = os.path.join(self.private, "state")
+        self.logs = os.path.join(self.private, "logs")
+        self.clone = os.path.join(self.private, "clone.git")
+        self.worktree = os.path.join(self.private, "work", "current")
+        self.control = os.path.join(self.home, "control")
+        self.stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        self.secrets = False  # False: not read yet; None: the vault could not be read
+        self.withheld = False
+        for folder in (self.state, self.logs, os.path.dirname(self.worktree)):
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+
+    # ---- small helpers -------------------------------------------------------------------
+
+    def git(self, *args, check=True, cwd=None):
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+               "HOME": self.private, "GIT_TERMINAL_PROMPT": "0"}
+        if self.cfg.get("git_ssh_command"):
+            env["GIT_SSH_COMMAND"] = self.cfg["git_ssh_command"]
+        done = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
+                              cwd=cwd or self.clone, env=env, capture_output=True, text=True)
+        if check and done.returncode:
+            raise RuntimeError(done.stderr.strip() or f"git {args[0]} failed")
+        return done
+
+    def read_state(self, name):
+        try:
+            with open(os.path.join(self.state, name), encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            return None
+
+    def write_private(self, folder, name, text):
+        path = os.path.join(folder, name)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+        return path
+
+    def write_status(self, line):
+        """One plain line, group-readable (0640): the Director and the owner read it."""
+        path = os.path.join(self.home, "status.txt")
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(line + "\n")
+        os.chmod(tmp, 0o640)
+        os.replace(tmp, path)
+
+    # ---- the run ---------------------------------------------------------------------------
+
+    def run(self):
+        fd = self.open_lock()
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print("House settings: someone else is applying; skipped.")
+            return OK
+        try:
+            return self.guarded()
+        finally:
+            os.close(fd)
+
+    def open_lock(self):
+        try:
+            return os.open(self.cfg["lock"], os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            self.say("House settings: stopped at the lock file; nothing changed.")
+            raise SystemExit(STOPPED)
+
+    def say(self, line):
+        self.write_status(line)
+        print(line)
+
+    def guarded(self):
+        try:
+            line = self.steps()
+            code = OK
+        except Stop as stop:
+            line, code = stop.line, stop.code
+            if stop.latch:
+                self.write_private(self.state, "latch", json.dumps(
+                    {**stop.latch, "utc": self.stamp}))
+        except (RuntimeError, OSError) as error:
+            line, code = "House settings: stopped at fetch or git; nothing changed.", STOPPED
+            print(f"nas-apply: {error}", file=sys.stderr)
+        finally:
+            self.remove_worktree()
+        if self.withheld:
+            line = line.rstrip() + " (log withheld: it held a secret or the vault was unreadable.)"
+        self.say(line)
+        self.write_private(self.state, "last-run.json", json.dumps(
+            {"utc": self.stamp, "line": line, "code": code}))
+        return code
+
+    def steps(self):
+        # lexists: the pause file is only tested for being there, never read or followed.
+        if os.path.lexists(os.path.join(self.control, "pause")):
+            raise Stop("House settings: paused; nothing run.", OK)
+        if os.path.lexists(os.path.join(self.state, "latch")):
+            raise Stop("House settings: runs paused, waiting for you.", LATCHED)
+        applied = self.read_state("applied")
+        if not applied:
+            raise Stop("House settings: no baseline yet (the owner sets one); nothing changed.")
+        self.fetch()
+        ref = self.newest_tag()
+        commit, cleared = self.verify(ref, applied)
+        auto, hold = self.classification(commit)
+        self.hold_check(applied, commit, auto, cleared)
+        if not auto:
+            self.record_applied(commit)
+            raise Stop("House settings: nothing set to run by itself; nothing changed.", OK)
+        return self.converge(commit, auto, hold)
+
+    # ---- fetch and trust -------------------------------------------------------------------
+
+    def fetch(self):
+        branch = self.cfg["branch"]
+        if not os.path.isdir(self.clone):
+            self.git("init", "--bare", "-q", self.clone, cwd=self.private)
+            self.git("remote", "add", "origin", self.cfg["remote"])
+        self.git("remote", "set-url", "origin", self.cfg["remote"])
+        # No local branch or `applied` moves here: only remote-tracking refs and the tag namespace.
+        self.git("fetch", "--quiet", "--no-tags", "--prune", "origin",
+                 f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+                 f"+refs/tags/{TAGS}*:{PREFIX}{TAGS}*")
+
+    def newest_tag(self):
+        out = self.git("for-each-ref", "--format=%(refname)", PREFIX + TAGS).stdout.split()
+        if not out:
+            raise Stop("House settings: waiting for the first approval; nothing changed.", OK)
+        return max(out)  # names are UTC stamps; the newest must itself be good, none is skipped
+
+    def refuse(self, why):
+        raise Stop(f"House settings: stopped at the approval check ({why}); nothing changed.")
+
+    def verify(self, ref, applied):
+        name = ref[len(PREFIX):]
+        if self.git("cat-file", "-t", ref).stdout.strip() != "tag":
+            self.refuse("newest approved tag is not signed")
+        header, message = self.tag_object(ref)
+        if header.get("tag") != name:
+            self.refuse("the tag's signed name does not match its name here")
+        if header.get("type") != "commit":
+            self.refuse("the tag does not point at a commit")
+        signers = self.cfg["allowed_signers"]
+        checked = self.git("-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={signers}",
+                           "verify-tag", ref, check=False)
+        if checked.returncode:
+            self.refuse("newest approved tag is not signed by the owner's key")
+        commit = self.git("rev-parse", f"{ref}^{{commit}}").stdout.strip()
+        branch = self.cfg["branch"]
+        if self.git("merge-base", "--is-ancestor", commit, f"refs/remotes/origin/{branch}",
+                    check=False).returncode:
+            self.refuse(f"the tagged commit is not on {branch}")
+        if self.git("merge-base", "--is-ancestor", applied, commit, check=False).returncode:
+            behind = self.git("merge-base", "--is-ancestor", commit, applied, check=False)
+            self.refuse("the newest approved tag is behind what is applied" if behind.returncode == 0
+                        else "the newest approved tag does not follow what is applied")
+        return commit, "Hold-cleared: yes" in message
+
+    def tag_object(self, ref):
+        """The signed header fields and the message lines (signature block excluded)."""
+        text = self.git("cat-file", "tag", ref).stdout
+        head, _, body = text.partition("\n\n")
+        header = dict(line.split(" ", 1) for line in head.splitlines() if " " in line)
+        message = []
+        for line in body.splitlines():
+            if line.startswith(SIGNATURE):
+                break
+            message.append(line.strip())
+        return header, message
+
+    # ---- classification and hold -----------------------------------------------------------
+
+    def classification(self, commit):
+        """(auto tags, hold tags) from auto-apply.yml at the verified commit; unlisted = hold."""
+        shown = self.git("show", f"{commit}:auto-apply.yml", check=False)
+        if shown.returncode:
+            return {}, {}
+        try:
+            import yaml
+            roles = (yaml.safe_load(shown.stdout) or {}).get("roles") or {}
+            auto, hold = {}, {}
+            for role, entry in roles.items():
+                tag = entry.get("tag") if isinstance(entry, dict) else None
+                is_auto = isinstance(entry, dict) and entry.get("class") == "auto"
+                if is_auto and (not isinstance(tag, str) or not tag):
+                    raise ValueError(role)
+                if tag is not None and not isinstance(tag, str):
+                    raise ValueError(role)
+                (auto if is_auto else hold)[role] = tag
+        except Exception:
+            raise Stop("House settings: stopped at the classification file; nothing changed.")
+        return auto, hold
+
+    def hold_check(self, applied, commit, auto, cleared):
+        if cleared:
+            return
+        raw = self.git("diff", "--raw", "--no-renames", "-z", applied, commit).stdout.split("\0")
+        held = []
+        for meta, path in zip(raw[0::2], raw[1::2]):
+            if not meta.startswith(":"):
+                continue
+            modes = meta[1:].split()[:2]
+            special = any(m in ("120000", "160000") for m in modes)
+            roles = tuple(f"roles/{role}/" for role in auto)
+            if special or not path.startswith(OPEN_FOLDERS + roles):
+                held.append(path)
+        if held:
+            areas = []
+            for path in held:
+                parts = path.split("/")
+                area = "/".join(parts[:2]) if parts[0] == "roles" and len(parts) > 2 else parts[0]
+                if area not in areas:
+                    areas.append(area)
+            raise Stop("House settings: waiting for you: "
+                       f"{plural(len(held), 'change', 'changes')} ({', '.join(areas[:3])}).", HELD)
+
+    # ---- the phases ------------------------------------------------------------------------
+
+    def command(self, auto, hold, *extra):
+        creds = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not creds:
+            raise Stop("House settings: stopped at the vault; nothing changed.")
+        cmd = [*self.cfg["ansible_playbook"].split(), "-i", self.cfg["inventory"],
+               self.cfg["playbook"], "-e", f"@{os.path.join(creds, 'nas-apply.vault.yml')}",
+               "--vault-password-file", os.path.join(creds, "nas-apply.vault-pass")]
+        if "--syntax-check" not in extra:
+            tags, skip = tag_sets(auto, hold)
+            cmd += ["--tags", ",".join(tags)]
+            if skip:
+                cmd += ["--skip-tags", ",".join(skip)]
+        return cmd + list(extra)
+
+    def preflight(self):
+        """What the run stands on must be there, else it says so: ansible on a missing inventory
+        "runs" on no hosts and would report the house in step. Each stop says nothing changed."""
+        cfg = self.cfg
+        binary = cfg["ansible_playbook"].split()[0]
+        if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+            raise Stop("House settings: stopped at the runner's ansible (it is not installed); "
+                       "nothing changed.")
+        inventory = os.path.join(self.worktree, cfg["inventory"])  # absolute stays absolute
+        if not os.path.isfile(inventory):
+            raise Stop("House settings: stopped at the inventory (the file is missing); "
+                       "nothing changed.")
+        want = cfg.get("ansible_core_version")
+        if want:
+            seen = subprocess.run([*cfg["ansible_playbook"].split(), "--version"],
+                                  capture_output=True, text=True, env={**os.environ, "HOME": self.private})
+            first = (seen.stdout.splitlines() or [""])[0]
+            if seen.returncode or f"[core {want}]" not in first:
+                raise Stop("House settings: stopped at the runner's ansible (not the pinned "
+                           "version); nothing changed.")
+        stamp = cfg.get("requirements_stamp")
+        if stamp:
+            try:
+                with open(os.path.join(self.worktree, "requirements.yml"), "rb") as f:
+                    wanted = hashlib.sha256(f.read()).hexdigest()
+                with open(stamp, encoding="utf-8") as f:
+                    installed = f.read().strip()
+            except OSError:
+                installed = wanted = None
+            if not installed or installed != wanted:
+                raise Stop("House settings: stopped at the collections check (they are not the "
+                           "ones this change pins; the owner runs the installer); nothing changed.")
+
+    def play(self, phase, cmd):
+        env = {**os.environ, "HOME": self.private, "ANSIBLE_NOCOLOR": "1",
+               "ANSIBLE_STDOUT_CALLBACK": self.cfg["stdout_callback"],
+               # never a diff in an unattended run: it shows file contents, and with them secrets
+               "ANSIBLE_DIFF_ALWAYS": "0", "ANSIBLE_DISPLAY_ARGS_TO_STDOUT": "0"}
+        if self.cfg.get("callback_plugins"):
+            env["ANSIBLE_CALLBACK_PLUGINS"] = self.cfg["callback_plugins"]
+        # The pinned collections and roles the role installed (root-owned), and nothing from ~.
+        if self.cfg.get("collections_path"):
+            env["ANSIBLE_COLLECTIONS_PATH"] = self.cfg["collections_path"]
+        if self.cfg.get("roles_path"):
+            env["ANSIBLE_ROLES_PATH"] = f"{os.path.join(self.worktree, 'roles')}:{self.cfg['roles_path']}"
+        done = subprocess.run(cmd, cwd=self.worktree, env=env, capture_output=True, text=True)
+        # The log stays in private/ (0600) and nothing from ansible goes to the journal. Before it
+        # is written, no vault string of 8 or more characters may be in it; one that is (or a vault
+        # that cannot be read to tell) withholds the whole log.
+        text = done.stdout + "\n--- stderr ---\n" + done.stderr
+        secrets = self.vault_secrets()
+        if secrets is None or leaks(text, secrets):
+            self.withheld = True
+            text = f"log withheld ({phase}): it held a secret or the vault could not be read.\n"
+        self.write_private(self.logs, f"{self.stamp}-{phase}.log", text)
+        return Result(done.returncode, done.stdout)
+
+    def vault_secrets(self):
+        """Every vault string of 8+ characters (and the vault password), or None if unreadable."""
+        if self.secrets is not False:
+            return self.secrets
+        self.secrets = None
+        creds = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not creds:
+            return None
+        passfile = os.path.join(creds, "nas-apply.vault-pass")
+        vault = os.path.join(creds, "nas-apply.vault.yml")
+        try:
+            with open(vault, encoding="utf-8") as f:
+                raw = f.read()
+            if raw.startswith("$ANSIBLE_VAULT;"):
+                binary = self.cfg.get("ansible_vault") or os.path.join(
+                    os.path.dirname(self.cfg["ansible_playbook"].split()[0]), "ansible-vault")
+                done = subprocess.run([binary, "view", "--vault-password-file", passfile, vault],
+                                      capture_output=True, text=True,
+                                      env={**os.environ, "HOME": self.private})
+                if done.returncode:
+                    return None
+                raw = done.stdout
+            import yaml
+            found = secret_strings(yaml.safe_load(raw))
+            with open(passfile, encoding="utf-8") as f:
+                found |= secret_strings(f.read().strip())
+        except Exception:
+            return None
+        self.secrets = found
+        return found
+
+    def converge(self, commit, auto, hold):
+        self.remove_worktree()
+        self.git("worktree", "add", "--detach", "-q", self.worktree, commit)
+        self.preflight()
+        if self.play("syntax", self.command(auto, hold, "--syntax-check")).rc:
+            raise Stop("House settings: stopped at the syntax check; nothing changed.")
+        check = self.play("check", self.command(auto, hold, "--check"))
+        if check.failed():
+            raise Stop(f"House settings: stopped at {check.where('the check')}; nothing changed.")
+        reason = backstop(check)  # also when nothing changed: a skipped command task hides its effect
+        if reason:
+            raise Stop(f"House settings: stopped, {reason}; nothing changed.")
+        if check.changed == 0:
+            self.record_applied(commit)
+            return "House settings: all in step."
+        if self.cfg["mode"] != "apply":
+            return ("House settings: check only, "
+                    f"{plural(check.changed, 'thing', 'things')} would change.")
+        applied = self.play("apply", self.command(auto, hold))
+        if applied.failed():
+            self.latch_stop(commit, "apply", applied.where("the apply"))
+        again = self.play("recheck", self.command(auto, hold, "--check"))
+        if again.failed() or again.changed:
+            self.latch_stop(commit, "recheck", again.where("a second check"))
+        self.record_applied(commit)
+        return f"House settings: fixed {plural(check.changed, 'drifted thing', 'drifted things')}."
+
+    def latch_stop(self, commit, phase, role):
+        raise Stop(f"House settings: partly applied; stopped at {role}; runs paused.", STOPPED,
+                   {"commit": commit, "phase": phase, "role": role})
+
+    def record_applied(self, commit):
+        self.write_private(self.state, "applied", commit + "\n")
+
+    def remove_worktree(self):
+        if os.path.isdir(self.clone):
+            self.git("worktree", "remove", "--force", self.worktree, check=False)
+            self.git("worktree", "prune", check=False)
+        shutil.rmtree(self.worktree, ignore_errors=True)
+
+
+class Result:
+    """What one ansible-playbook run said, read from its JSON (the json stdout callback)."""
+
+    def __init__(self, rc, stdout):
+        self.rc = rc
+        self.data = None
+        try:
+            self.data = json.loads(stdout[stdout.index("{"):])
+        except (ValueError, TypeError):
+            pass
+        stats = (self.data or {}).get("stats") or {}
+        self.changed = sum(h.get("changed", 0) for h in stats.values())
+        self.bad = sum(h.get("failures", 0) + h.get("unreachable", 0) for h in stats.values())
+
+    def failed(self):
+        return self.rc != 0 or self.data is None or self.bad > 0
+
+    def results(self):
+        """(task, host result) for every task on every host."""
+        for play in (self.data or {}).get("plays", []):
+            for task in play.get("tasks", []):
+                for result in (task.get("hosts") or {}).values():
+                    yield task.get("task") or {}, result
+
+    def where(self, fallback):
+        """The name of the first task that failed (or changed, when nothing failed)."""
+        for key in ("failed", "unreachable", "changed"):
+            for play in (self.data or {}).get("plays", []):
+                for task in play.get("tasks", []):
+                    if any(h.get(key) for h in (task.get("hosts") or {}).values()):
+                        return task.get("task", {}).get("name") or fallback
+        return fallback
+
+
+def tag_sets(auto, hold):
+    """(`--tags`, `--skip-tags`) for a run. Tags: the auto roles' own tags. Skip: each held role's
+    own unique tag, never a held task's tag or a shared group tag (ruling fix 3); the skip list
+    never holds an auto tag. A held role with no tag of its own is not skipped: it is not selected."""
+    tags = sorted({tag for tag in auto.values() if tag})
+    if any(tag in SHARED_TAGS for tag in tags):
+        raise Stop("House settings: stopped at the classification file; nothing changed.")
+    skip = sorted({tag for tag in hold.values() if tag and tag not in SHARED_TAGS} - set(tags))
+    return tags, skip
+
+
+def secret_strings(data, minimum=SECRET_MIN):
+    """Every scalar of the vault's data that is `minimum` characters or more, as text."""
+    found = set()
+    if isinstance(data, dict):
+        for item in data.values():
+            found |= secret_strings(item, minimum)
+    elif isinstance(data, (list, tuple)):
+        for item in data:
+            found |= secret_strings(item, minimum)
+    elif isinstance(data, (str, int, float)) and not isinstance(data, bool):
+        if len(str(data)) >= minimum:
+            found.add(str(data))
+    return found
+
+
+def leaks(text, secrets):
+    return any(secret in text for secret in secrets)
+
+
+def image_major(reference):
+    tag = reference.rsplit("/", 1)[-1].rsplit(":", 1)[-1] if ":" in reference.rsplit("/", 1)[-1] else ""
+    digits = tag[1:] if tag[:1] in ("v", "V") else tag
+    head = digits.split(".")[0]
+    return int(head) if head.isdigit() else None
+
+
+def backstop(check):
+    """Typed effect backstop over the check run's result (stricter only, it adds stops): the
+    plain reason to stop, or None to go on. A check that exits 0 can still hide a change: a
+    command task skipped in check mode, a host-changing module, a write under a system folder, an
+    image that moves to another major version."""
+    for task, result in check.results():
+        if result.get("failed") or result.get("unreachable"):
+            continue
+        name = task.get("name") or "a task"
+        short = str(task.get("action", "")).rsplit(".", 1)[-1]
+        changed = bool(result.get("changed"))
+        if short in COMMANDS and (changed or (result.get("skipped") and not result.get("by_condition"))):
+            return f"{name} runs a command the check cannot see"
+        if not changed:
+            continue
+        if short in HOST_CHANGING:
+            return f"{name} would change the host ({short})"
+        for path in result.get("paths") or []:
+            for folder in SYSTEM_FOLDERS:
+                if path == folder or path.startswith(folder + "/"):
+                    return f"{name} would change a file under {folder}"
+        image = result.get("image")
+        if image and image.get("from") != image.get("to"):
+            old, new = image_major(image.get("from", "")), image_major(image.get("to", ""))
+            if old is None or new is None or old != new:
+                return f"{name} would move an image to another major version"
+    return None
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="nas-apply")
+    parser.add_argument("action", choices=["run", "clear", "baseline"])
+    parser.add_argument("commit", nargs="?")
+    parser.add_argument("--config", default="/etc/nas-apply/config.ini")
+    args = parser.parse_args(argv)
+    runner = Runner(load_config(args.config))
+    if args.action == "run":
+        return runner.run()
+    if args.action == "clear":
+        try:
+            os.unlink(os.path.join(runner.state, "latch"))
+        except FileNotFoundError:
+            pass
+        runner.say("House settings: runs resumed; the next run will check again.")
+        return OK
+    if not args.commit:
+        raise SystemExit("nas-apply baseline COMMIT")
+    runner.fetch()
+    branch = runner.cfg["branch"]
+    full = runner.git("rev-parse", "--verify", f"{args.commit}^{{commit}}").stdout.strip()
+    if runner.git("merge-base", "--is-ancestor", full, f"refs/remotes/origin/{branch}",
+                  check=False).returncode:
+        raise SystemExit(f"nas-apply: {full} is not on {branch}")
+    runner.record_applied(full)
+    print(f"baseline set to {full}")
+    return OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

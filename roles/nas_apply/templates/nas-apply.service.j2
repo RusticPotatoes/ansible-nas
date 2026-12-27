@@ -1,0 +1,16 @@
+# Managed by Ansible (nas_apply).
+[Unit]
+Description=Bring the house settings to the owner's last signed tag
+
+[Service]
+Type=oneshot
+User={{ nas_apply_user }}
+# The vault is passed as credentials: root-owned files, readable by the runner only while it runs.
+LoadCredential=nas-apply.vault-pass:{{ nas_apply_credstore_dir }}/nas-apply.vault-pass
+LoadCredential=nas-apply.vault.yml:{{ nas_apply_credstore_dir }}/nas-apply.vault.yml
+ExecStart=/usr/local/sbin/nas-apply run --config {{ nas_apply_config_dir }}/config.ini
+PrivateTmp=yes
+ProtectHome=yes
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=90min

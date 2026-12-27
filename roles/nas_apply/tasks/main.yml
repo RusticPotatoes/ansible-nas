@@ -1,0 +1,196 @@
+---
+- name: Check the runner has what it needs
+  ansible.builtin.assert:
+    that: nas_apply_remote | length > 0
+    fail_msg: "Set nas_apply_remote (the repository the runner reads) first."
+  when: nas_apply_enabled
+
+- name: Check the remote's host is one whose key is pinned
+  ansible.builtin.assert:
+    that: >-
+      (nas_apply_remote | regex_replace('^(?:ssh://)?[^@]*@([^:/]+).*$', '\\1'))
+      in (nas_apply_known_hosts | map(attribute='host') | list)
+    fail_msg: "The remote's host has no pinned key in nas_apply_known_hosts."
+  when: nas_apply_enabled
+
+- name: Hash the requirements the pinned collections and roles come from
+  ansible.builtin.stat:
+    path: "{{ nas_apply_requirements_file }}"
+    checksum_algorithm: sha256
+  register: nas_apply_requirements_seen
+  delegate_to: localhost
+  become: false
+  when: nas_apply_enabled
+
+- name: Set up the runner
+  when: nas_apply_enabled
+  become: true
+  block:
+    - name: Create the control group
+      ansible.builtin.group:
+        name: "{{ nas_apply_ctl_group }}"
+        system: true
+
+    - name: Create the runner's account (no login, no ssh keys)
+      ansible.builtin.user:
+        name: "{{ nas_apply_user }}"
+        group: "{{ nas_apply_ctl_group }}"
+        system: true
+        shell: /usr/sbin/nologin
+        home: "{{ nas_apply_home }}"
+        create_home: false
+
+    - name: Let the listed users pause the runner (they can stop it, never start or widen a run)
+      ansible.builtin.user:
+        name: "{{ item }}"
+        groups: "{{ nas_apply_ctl_group }}"
+        append: true
+      loop: "{{ nas_apply_ctl_members }}"
+
+    - name: Create the runner's folders
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ nas_apply_user }}"
+        group: "{{ nas_apply_ctl_group }}"
+        mode: "{{ item.mode }}"
+      loop: "{{ nas_apply_layout }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Create the config and credential folders (the owner puts the key and vault in by hand)
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ nas_apply_config_dir }}", mode: "0755" }
+        - { path: "{{ nas_apply_credstore_dir }}", mode: "0700" }
+        - { path: "{{ nas_apply_lib_dir }}", mode: "0755" }
+        - { path: "{{ nas_apply_lib_dir }}/callback_plugins", mode: "0755" }
+        - { path: "{{ nas_apply_ansible_dir }}", mode: "0755" }
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Install what the runner's python and git need
+      ansible.builtin.apt:
+        name: "{{ nas_apply_packages }}"
+        state: present
+
+    - name: Make the runner's own ansible (pinned exactly, in a venv of its own)
+      ansible.builtin.pip:
+        name: "ansible-core=={{ nas_apply_ansible_core_version }}"
+        virtualenv: "{{ nas_apply_venv }}"
+        virtualenv_command: "{{ nas_apply_python }} -m venv"
+        state: present
+
+    - name: Put the requirements next to the install
+      ansible.builtin.copy:
+        src: "{{ nas_apply_requirements_file }}"
+        dest: "{{ nas_apply_ansible_dir }}/requirements.yml"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Read the stamp of the requirements the runner's collections came from
+      ansible.builtin.slurp:
+        src: "{{ nas_apply_requirements_stamp }}"
+      register: nas_apply_stamp_seen
+      failed_when: false
+
+    - name: Start the pinned installs from empty folders when the requirements changed
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ nas_apply_collections_path }}"
+        - "{{ nas_apply_roles_path }}"
+      when: nas_apply_stamp_seen.content | default('') | b64decode | trim != nas_apply_requirements_seen.stat.checksum
+
+    - name: Install the pinned collections
+      ansible.builtin.command: >-
+        {{ nas_apply_venv }}/bin/ansible-galaxy collection install
+        -r {{ nas_apply_ansible_dir }}/requirements.yml -p {{ nas_apply_collections_path }}
+      environment: "{{ nas_apply_install_env }}"
+      changed_when: true
+      when: nas_apply_stamp_seen.content | default('') | b64decode | trim != nas_apply_requirements_seen.stat.checksum
+
+    - name: Install the pinned roles
+      ansible.builtin.command: >-
+        {{ nas_apply_venv }}/bin/ansible-galaxy role install
+        -r {{ nas_apply_ansible_dir }}/requirements.yml -p {{ nas_apply_roles_path }}
+      environment: "{{ nas_apply_install_env }}"
+      changed_when: true
+      when: nas_apply_stamp_seen.content | default('') | b64decode | trim != nas_apply_requirements_seen.stat.checksum
+
+    - name: Record which requirements they were installed from (the runner stops when they change)
+      ansible.builtin.copy:
+        content: "{{ nas_apply_requirements_seen.stat.checksum }}\n"
+        dest: "{{ nas_apply_requirements_stamp }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the runner's inventory (this machine only, nothing else)
+      ansible.builtin.copy:
+        src: inventory.ini
+        dest: "{{ nas_apply_config_dir }}/inventory.ini"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Pin the host key of the read-only deploy remote
+      ansible.builtin.copy:
+        content: |
+          {% for entry in nas_apply_known_hosts %}
+          {{ entry.host }} {{ entry.key }}
+          {% endfor %}
+        dest: "{{ nas_apply_config_dir }}/known_hosts"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Install the runner
+      ansible.builtin.copy:
+        src: nas-apply
+        dest: /usr/local/sbin/nas-apply
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the callback plugin (it prints only task, role, module, changed, failed and paths)
+      ansible.builtin.copy:
+        src: callback_plugins/nas_apply_json.py
+        dest: "{{ nas_apply_lib_dir }}/callback_plugins/nas_apply_json.py"
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Write the config, the run folder's rules, the units and the sudoers entry
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+        validate: "{{ item.validate | default(omit) }}"
+      loop:
+        - { src: config.ini.j2, dest: "{{ nas_apply_config_dir }}/config.ini", mode: "0644" }
+        - { src: nas-apply.tmpfiles.conf.j2, dest: /etc/tmpfiles.d/nas-apply.conf, mode: "0644" }
+        - { src: nas-apply.service.j2, dest: /etc/systemd/system/nas-apply.service, mode: "0644" }
+        - { src: nas-apply.timer.j2, dest: /etc/systemd/system/nas-apply.timer, mode: "0644" }
+        - { src: nas-apply.sudoers.j2, dest: /etc/sudoers.d/nas-apply, mode: "0440", validate: "visudo -cf %s" }
+      loop_control:
+        label: "{{ item.dest }}"
+      notify:
+        - Create the runner's run folder and lock
+        - Reload systemd for the nas-apply units
+
+    - name: Keep the timer running
+      ansible.builtin.systemd:
+        name: nas-apply.timer
+        state: started
+        enabled: true
+        daemon_reload: true
