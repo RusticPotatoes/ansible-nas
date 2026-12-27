@@ -22,7 +22,7 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from nas_apply_support import load_gap, load_runner, walk  # noqa: E402
+from nas_apply_support import MIN_ANSIBLE, check_ansible_version, load_gap, load_runner, walk  # noqa: E402
 
 gap = load_gap()
 
@@ -491,6 +491,22 @@ class GluetunReadsTheVaultLikeTheRest(unittest.TestCase):
                "gluetun_routed_containers": [], "playbook_dir": "/laptop/ansible-nas"})
         self.assertIn('--vault-password-file "/etc/credstore/nas-apply.vault-pass"', out)
         self.assertNotIn("vault_password.txt", out)
+
+
+class AnsibleVersionGuard(unittest.TestCase):
+    """The walker and callback tests need ansible-core 2.15+ (the repo pins 2.16.3); an older
+    one must fail with a clear message, not with an ImportError from inside the walker."""
+
+    def test_an_old_ansible_core_is_refused_by_name(self):
+        with self.assertRaises(AssertionError) as caught:
+            check_ansible_version("2.14.18")
+        self.assertIn("2.14.18", str(caught.exception))
+        self.assertIn("requirements-ansible.txt", str(caught.exception))
+
+    def test_the_pinned_and_newer_versions_pass(self):
+        check_ansible_version("2.16.3")
+        check_ansible_version(".".join(str(n) for n in MIN_ANSIBLE) + ".0")
+        check_ansible_version("2.18.0")
 
 
 if __name__ == "__main__":

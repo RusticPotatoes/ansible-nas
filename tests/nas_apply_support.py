@@ -50,9 +50,27 @@ def ansible_python():
     return first[2:].strip().split()[0] if first.startswith("#!") else None
 
 
+MIN_ANSIBLE = (2, 15)  # nas_apply_walk.py imports init_plugin_loader, added in 2.15
+
+
+def check_ansible_version(version):
+    """Fail loudly (not skip) when ansible-core is older than the tests need; the repo pins it."""
+    parts = tuple(int(n) for n in version.split(".")[:2])
+    if parts < MIN_ANSIBLE:
+        raise AssertionError(
+            f"ansible-core {version} is too old for the nas_apply tests (need "
+            f"{'.'.join(map(str, MIN_ANSIBLE))}+; the repo pins the version in requirements-ansible.txt). "
+            "Put a venv with the pinned version first on PATH or set NAS_APPLY_ANSIBLE_BIN.")
+
+
 def need_ansible():
-    if not ansible_python():
+    python = ansible_python()
+    if not python:
         raise unittest.SkipTest("ansible-core is not installed here")
+    done = subprocess.run([python, "-c", "import ansible; print(ansible.__version__)"],
+                          capture_output=True, text=True, timeout=60)
+    if done.returncode == 0 and done.stdout.strip():
+        check_ansible_version(done.stdout.strip())
 
 
 def walk(playbook, cwd, tags, skip):
