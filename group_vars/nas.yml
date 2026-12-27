@@ -425,3 +425,12 @@ whisperlive_enabled: false      # off: Endora no longer calls it since push-to-t
 # Cloudflare Tunnel for remote access (replaces the exposed WireGuard port).
 # Deploys once vault_cloudflared_tunnel_token is set in vault.yml.
 cloudflared_enabled: true
+
+# Docker prune keep list (owner-approved 2026-12-15): images the weekly prune must not remove.
+docker_prune_keep_images:
+  - "python@sha256:191083cdf6c7bda8c76158983163ead5d5cf7b77cf3033e805bb0f5296f51b4b"
+  - "endora-transcribe:1"
+  - "endora-foundation-core:14990f68ba3e"
+  - "endora-desk:14990f68ba3e"
+  - "endora-foundation-core:dc3368cc929d"
+  - "endora-desk:dc3368cc929d"
