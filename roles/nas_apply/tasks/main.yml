@@ -51,6 +51,8 @@
       loop:
         - { path: "{{ nas_apply_config_dir }}", mode: "0755" }
         - { path: "{{ nas_apply_credstore_dir }}", mode: "0700" }
+        - { path: "{{ nas_apply_lib_dir }}", mode: "0755" }
+        - { path: "{{ nas_apply_lib_dir }}/callback_plugins", mode: "0755" }
       loop_control:
         label: "{{ item.path }}"
 
@@ -61,6 +63,14 @@
         owner: root
         group: root
         mode: "0755"
+
+    - name: Install the callback plugin (it prints only task, role, module, changed, failed and paths)
+      ansible.builtin.copy:
+        src: callback_plugins/nas_apply_json.py
+        dest: "{{ nas_apply_lib_dir }}/callback_plugins/nas_apply_json.py"
+        owner: root
+        group: root
+        mode: "0644"
 
     - name: Write the config, the run folder's rules, the units and the sudoers entry
       ansible.builtin.template:

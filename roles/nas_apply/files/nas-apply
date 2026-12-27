@@ -33,6 +33,21 @@ SIGNATURE = "-----BEGIN SSH SIGNATURE-----"
 # Outside roles/<auto role>/, only these folders may change without the owner's hand.
 OPEN_FOLDERS = ("docs/", "website/", "tests/")
 OK, STOPPED, HELD, LATCHED = 0, 1, 2, 3
+# Tags more than one role carries (or that Ansible treats specially): never skipped, and never the
+# one tag an auto role is selected by. `--skip-tags` wins over `--tags` and over `always`, so a
+# shared tag in it would silently skip other roles (ruling fix 3).
+SHARED_TAGS = {"always", "ai", "gluetun", "ansible-nas", "skip_ansible_lint", "samba"}
+# The backstop (check JSON, stricter only): modules that change the host rather than an application,
+# modules whose effect check mode cannot show, folders no unattended write may touch.
+HOST_CHANGING = {
+    "reboot", "mount", "sysctl", "ufw", "iptables", "ip6tables", "firewalld", "nmcli", "user",
+    "group", "authorized_key", "parted", "filesystem", "lvol", "lvg", "systemd", "systemd_service",
+    "service", "sysvinit", "cron", "apt", "apt_key", "apt_repository", "deb822_repository",
+    "package", "pip", "docker_network",
+}
+COMMANDS = {"command", "shell", "raw", "script"}
+SYSTEM_FOLDERS = ("/etc", "/usr", "/boot", "/run", "/var/lib/nas-apply")
+SECRET_MIN = 8  # a vault string of this many characters or more must not reach a log
 
 
 class Stop(Exception):
@@ -57,7 +72,9 @@ def load_config(path):
                    "inventory", "playbook", "mode"):
         if needed not in cfg:
             raise SystemExit(f"nas-apply: config lacks {needed}")
-    cfg.setdefault("stdout_callback", "ansible.posix.json")
+    # The callback keeps an allowlist of fields (callback_plugins/nas_apply_json.py): no invocation,
+    # module arguments, diff, environment, output or message ever reaches the logs.
+    cfg.setdefault("stdout_callback", "nas_apply_json")
     return cfg
 
 
@@ -72,6 +89,8 @@ class Runner:
         self.worktree = os.path.join(self.private, "work", "current")
         self.control = os.path.join(self.home, "control")
         self.stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        self.secrets = False  # False: not read yet; None: the vault could not be read
+        self.withheld = False
         for folder in (self.state, self.logs, os.path.dirname(self.worktree)):
             os.makedirs(folder, mode=0o700, exist_ok=True)
 
@@ -153,6 +172,8 @@ class Runner:
             print(f"nas-apply: {error}", file=sys.stderr)
         finally:
             self.remove_worktree()
+        if self.withheld:
+            line = line.rstrip() + " (log withheld: it held a secret or the vault was unreadable.)"
         self.say(line)
         self.write_private(self.state, "last-run.json", json.dumps(
             {"utc": self.stamp, "line": line, "code": code}))
@@ -249,9 +270,12 @@ class Runner:
             auto, hold = {}, {}
             for role, entry in roles.items():
                 tag = entry.get("tag") if isinstance(entry, dict) else None
-                if not isinstance(tag, str) or not tag:
+                is_auto = isinstance(entry, dict) and entry.get("class") == "auto"
+                if is_auto and (not isinstance(tag, str) or not tag):
                     raise ValueError(role)
-                (auto if entry.get("class") == "auto" else hold)[role] = tag
+                if tag is not None and not isinstance(tag, str):
+                    raise ValueError(role)
+                (auto if is_auto else hold)[role] = tag
         except Exception:
             raise Stop("House settings: stopped at the classification file; nothing changed.")
         return auto, hold
@@ -289,20 +313,61 @@ class Runner:
                self.cfg["playbook"], "-e", f"@{os.path.join(creds, 'nas-apply.vault.yml')}",
                "--vault-password-file", os.path.join(creds, "nas-apply.vault-pass")]
         if "--syntax-check" not in extra:
-            cmd += ["--tags", ",".join(sorted(set(auto.values())))]
-            skip = sorted(set(hold.values()) - set(auto.values()))
+            tags, skip = tag_sets(auto, hold)
+            cmd += ["--tags", ",".join(tags)]
             if skip:
                 cmd += ["--skip-tags", ",".join(skip)]
         return cmd + list(extra)
 
     def play(self, phase, cmd):
         env = {**os.environ, "HOME": self.private, "ANSIBLE_NOCOLOR": "1",
-               "ANSIBLE_STDOUT_CALLBACK": self.cfg["stdout_callback"]}
+               "ANSIBLE_STDOUT_CALLBACK": self.cfg["stdout_callback"],
+               # never a diff in an unattended run: it shows file contents, and with them secrets
+               "ANSIBLE_DIFF_ALWAYS": "0", "ANSIBLE_DISPLAY_ARGS_TO_STDOUT": "0"}
+        if self.cfg.get("callback_plugins"):
+            env["ANSIBLE_CALLBACK_PLUGINS"] = self.cfg["callback_plugins"]
         done = subprocess.run(cmd, cwd=self.worktree, env=env, capture_output=True, text=True)
-        # The raw output stays in private/ (0600); nothing from ansible goes to the journal.
-        self.write_private(self.logs, f"{self.stamp}-{phase}.log",
-                           done.stdout + "\n--- stderr ---\n" + done.stderr)
+        # The log stays in private/ (0600) and nothing from ansible goes to the journal. Before it
+        # is written, no vault string of 8 or more characters may be in it; one that is (or a vault
+        # that cannot be read to tell) withholds the whole log.
+        text = done.stdout + "\n--- stderr ---\n" + done.stderr
+        secrets = self.vault_secrets()
+        if secrets is None or leaks(text, secrets):
+            self.withheld = True
+            text = f"log withheld ({phase}): it held a secret or the vault could not be read.\n"
+        self.write_private(self.logs, f"{self.stamp}-{phase}.log", text)
         return Result(done.returncode, done.stdout)
+
+    def vault_secrets(self):
+        """Every vault string of 8+ characters (and the vault password), or None if unreadable."""
+        if self.secrets is not False:
+            return self.secrets
+        self.secrets = None
+        creds = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not creds:
+            return None
+        passfile = os.path.join(creds, "nas-apply.vault-pass")
+        vault = os.path.join(creds, "nas-apply.vault.yml")
+        try:
+            with open(vault, encoding="utf-8") as f:
+                raw = f.read()
+            if raw.startswith("$ANSIBLE_VAULT;"):
+                binary = self.cfg.get("ansible_vault") or os.path.join(
+                    os.path.dirname(self.cfg["ansible_playbook"].split()[0]), "ansible-vault")
+                done = subprocess.run([binary, "view", "--vault-password-file", passfile, vault],
+                                      capture_output=True, text=True,
+                                      env={**os.environ, "HOME": self.private})
+                if done.returncode:
+                    return None
+                raw = done.stdout
+            import yaml
+            found = secret_strings(yaml.safe_load(raw))
+            with open(passfile, encoding="utf-8") as f:
+                found |= secret_strings(f.read().strip())
+        except Exception:
+            return None
+        self.secrets = found
+        return found
 
     def converge(self, commit, auto, hold):
         self.remove_worktree()
@@ -312,12 +377,12 @@ class Runner:
         check = self.play("check", self.command(auto, hold, "--check"))
         if check.failed():
             raise Stop(f"House settings: stopped at {check.where('the check')}; nothing changed.")
+        reason = backstop(check)  # also when nothing changed: a skipped command task hides its effect
+        if reason:
+            raise Stop(f"House settings: stopped, {reason}; nothing changed.")
         if check.changed == 0:
             self.record_applied(commit)
             return "House settings: all in step."
-        reason = backstop(check)
-        if reason:
-            raise Stop(f"House settings: stopped, {reason}; nothing changed.")
         if self.cfg["mode"] != "apply":
             return ("House settings: check only, "
                     f"{plural(check.changed, 'thing', 'things')} would change.")
@@ -361,6 +426,13 @@ class Result:
     def failed(self):
         return self.rc != 0 or self.data is None or self.bad > 0
 
+    def results(self):
+        """(task, host result) for every task on every host."""
+        for play in (self.data or {}).get("plays", []):
+            for task in play.get("tasks", []):
+                for result in (task.get("hosts") or {}).values():
+                    yield task.get("task") or {}, result
+
     def where(self, fallback):
         """The name of the first task that failed (or changed, when nothing failed)."""
         for key in ("failed", "unreachable", "changed"):
@@ -371,8 +443,69 @@ class Result:
         return fallback
 
 
+def tag_sets(auto, hold):
+    """(`--tags`, `--skip-tags`) for a run. Tags: the auto roles' own tags. Skip: each held role's
+    own unique tag, never a held task's tag or a shared group tag (ruling fix 3); the skip list
+    never holds an auto tag. A held role with no tag of its own is not skipped: it is not selected."""
+    tags = sorted({tag for tag in auto.values() if tag})
+    if any(tag in SHARED_TAGS for tag in tags):
+        raise Stop("House settings: stopped at the classification file; nothing changed.")
+    skip = sorted({tag for tag in hold.values() if tag and tag not in SHARED_TAGS} - set(tags))
+    return tags, skip
+
+
+def secret_strings(data, minimum=SECRET_MIN):
+    """Every scalar of the vault's data that is `minimum` characters or more, as text."""
+    found = set()
+    if isinstance(data, dict):
+        for item in data.values():
+            found |= secret_strings(item, minimum)
+    elif isinstance(data, (list, tuple)):
+        for item in data:
+            found |= secret_strings(item, minimum)
+    elif isinstance(data, (str, int, float)) and not isinstance(data, bool):
+        if len(str(data)) >= minimum:
+            found.add(str(data))
+    return found
+
+
+def leaks(text, secrets):
+    return any(secret in text for secret in secrets)
+
+
+def image_major(reference):
+    tag = reference.rsplit("/", 1)[-1].rsplit(":", 1)[-1] if ":" in reference.rsplit("/", 1)[-1] else ""
+    digits = tag[1:] if tag[:1] in ("v", "V") else tag
+    head = digits.split(".")[0]
+    return int(head) if head.isdigit() else None
+
+
 def backstop(check):
-    """Slice S1b adds the typed-effect backstop here; it can only add stops. None means go on."""
+    """Typed effect backstop over the check run's result (stricter only, it adds stops): the
+    plain reason to stop, or None to go on. A check that exits 0 can still hide a change: a
+    command task skipped in check mode, a host-changing module, a write under a system folder, an
+    image that moves to another major version."""
+    for task, result in check.results():
+        if result.get("failed") or result.get("unreachable"):
+            continue
+        name = task.get("name") or "a task"
+        short = str(task.get("action", "")).rsplit(".", 1)[-1]
+        changed = bool(result.get("changed"))
+        if short in COMMANDS and (changed or (result.get("skipped") and not result.get("by_condition"))):
+            return f"{name} runs a command the check cannot see"
+        if not changed:
+            continue
+        if short in HOST_CHANGING:
+            return f"{name} would change the host ({short})"
+        for path in result.get("paths") or []:
+            for folder in SYSTEM_FOLDERS:
+                if path == folder or path.startswith(folder + "/"):
+                    return f"{name} would change a file under {folder}"
+        image = result.get("image")
+        if image and image.get("from") != image.get("to"):
+            old, new = image_major(image.get("from", "")), image_major(image.get("to", ""))
+            if old is None or new is None or old != new:
+                return f"{name} would move an image to another major version"
     return None
 
 

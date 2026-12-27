@@ -25,7 +25,9 @@ gluetun_ansible_repo_path: "{{ playbook_dir }}"  # noqa: nas-controller-path
 gluetun_ansible_playbook: "{{ playbook_dir }}/nas.yml"  # noqa: nas-controller-path
 gluetun_ansible_inventory: "{{ inventory_file | default(playbook_dir + '/inventories/inventory.ini') }}"  # noqa: nas-controller-path
 gluetun_ansible_vault_file: "{{ playbook_dir }}/vault.yml"  # noqa: nas-controller-path
-gluetun_ansible_vault_password_file: "{{ playbook_dir }}/vault_password.txt"  # noqa: nas-controller-path
+# The restart job runs as root and reads the vault password from the systemd credential store,
+# where the owner puts it once for the scheduled runner (roles/nas_apply); no password file is kept in a checkout.
+gluetun_ansible_vault_password_file: /etc/credstore/nas-apply.vault-pass
 
 # gluetun config directory (persistent storage)
 gluetun_config_directory: "/{{ docker_home }}/gluetun"

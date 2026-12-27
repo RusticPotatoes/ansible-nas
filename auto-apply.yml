@@ -1,0 +1,146 @@
+---
+# What the scheduled runner (roles/nas_apply) may apply by itself, by role. Deny by default:
+# a role not listed here is held. `tag` is the role's own unique tag in nas.yml (the runner
+# selects it with --tags when auto, skips it with --skip-tags when held); null where the role has
+# no tag of its own. tests/test_nas_apply_gap.py checks every nas.yml role is listed, every tag is
+# unique and unshared, the seed hold list is held, and every auto role passes the typed gap test.
+# A change to this file always waits for the owner (the runner's hold check).
+roles:
+  ansible-nas-users: {class: hold, tag: ansible-nas-users, reason: "seed hold: users, ssh and sudoers"}
+  vladgh.samba.server: {class: hold, tag: null, reason: "seed hold: host, kernel, mounts, reboots and the docker engine"}
+  geerlingguy.nfs: {class: hold, tag: nfs, reason: "seed hold: host, kernel, mounts, reboots and the docker engine"}
+  geerlingguy.docker: {class: hold, tag: docker, reason: "seed hold: host, kernel, mounts, reboots and the docker engine"}
+  ansible-nas-general: {class: hold, tag: ansible-nas-general, reason: "seed hold: host, kernel, mounts, reboots and the docker engine"}
+  ansible-nas-docker: {class: hold, tag: ansible-nas-docker, reason: "seed hold: host, kernel, mounts, reboots and the docker engine"}
+  logging: {class: hold, tag: logging, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  minio: {class: hold, tag: minio, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  stats: {class: hold, tag: stats, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  loki: {class: hold, tag: loki, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  promtail: {class: hold, tag: promtail, reason: "typed gap test refuses it (a container with the docker socket)"}
+  vpn-download-stack: {class: hold, tag: null, reason: "seed hold: VPN stack; its read-only always tasks run on every selection, so it is never in --skip-tags"}
+  gluetun: {class: hold, tag: null, reason: "seed hold: the VPN stack (every gluetun-tagged role stays held; its tag is shared, so it is never skipped)"}
+  gatus: {class: hold, tag: gatus, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  cloudflared: {class: hold, tag: cloudflared, reason: "seed hold: networking and DNS"}
+  semaphore: {class: hold, tag: semaphore, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  airsonic: {class: hold, tag: airsonic, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  apcupsd: {class: hold, tag: apcupsd, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  bazarr: {class: hold, tag: bazarr, reason: "typed gap test refuses it (an image has no tag (latest))"}
+  bitwarden: {class: hold, tag: bitwarden, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  booksonic: {class: hold, tag: booksonic, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  unifi: {class: hold, tag: unifi, reason: "seed hold: networking and DNS"}
+  mongodb: {class: hold, tag: mongodb, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  pihole: {class: hold, tag: pihole, reason: "seed hold: networking and DNS"}
+  calibre: {class: hold, tag: calibre, reason: "typed gap test refuses it (an image has no tag (latest))"}
+  calibreweb: {class: hold, tag: calibreweb, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  cloudcmd: {class: hold, tag: cloudcmd, reason: "typed gap test refuses it (an image has no tag (latest))"}
+  cloudflare_ddns: {class: hold, tag: cloudflare_ddns, reason: "seed hold: networking and DNS"}
+  couchdb: {class: hold, tag: couchdb, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  code-server: {class: hold, tag: code-server, reason: "typed gap test refuses it (an image has no tag (latest))"}
+  couchpotato: {class: hold, tag: couchpotato, reason: "typed gap test refuses it (an image has no tag (latest))"}
+  dashy: {class: hold, tag: dashy, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  ddns_updater: {class: hold, tag: ddns_updater, reason: "seed hold: networking and DNS"}
+  deluge: {class: hold, tag: deluge, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  dokuwiki: {class: hold, tag: dokuwiki, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  drone-ci: {class: hold, tag: drone_ci, reason: "typed gap test refuses it (a container with the docker socket)"}
+  duplicacy: {class: hold, tag: duplicacy, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  duplicati: {class: hold, tag: duplicati, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  emby: {class: hold, tag: emby, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  ebook2audiobook: {class: hold, tag: ebook2audiobook, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  esphome: {class: hold, tag: esphome, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  firefly: {class: hold, tag: firefly, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  flaresolverr: {class: hold, tag: flaresolverr, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  ollama: {class: hold, tag: ollama, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  endora.homelab.mail_mirror: {class: hold, tag: mail_mirror, reason: "seed hold: Endora production roles (owner gate 3); a pin bump is a requirements.yml change"}
+  endora.homelab.endora_terminal_agent: {class: hold, tag: endora_terminal_agent, reason: "seed hold: Endora production roles (owner gate 3); a pin bump is a requirements.yml change"}
+  openbao: {class: hold, tag: openbao, reason: "seed hold: secrets"}
+  endora.homelab.endora: {class: hold, tag: endora, reason: "seed hold: Endora production roles (owner gate 3); a pin bump is a requirements.yml change"}
+  open-webui: {class: hold, tag: open-webui, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  odysseus: {class: hold, tag: odysseus, reason: "typed gap test refuses it (uses the docker_network module)"}
+  kokoro-fastapi: {class: hold, tag: kokoro-fastapi, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  faster-whisper: {class: hold, tag: faster-whisper, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  whisperlive: {class: hold, tag: whisperlive, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  freshrss: {class: hold, tag: freshrss, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  get_iplayer: {class: hold, tag: get_iplayer, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  gitea: {class: hold, tag: gitea, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  gitlab: {class: hold, tag: gitlab, reason: "typed gap test refuses it (uses the group module)"}
+  glances: {class: hold, tag: glances, reason: "typed gap test refuses it (a container on the host network)"}
+  gotify: {class: hold, tag: gotify, reason: "typed gap test refuses it (a container with the docker socket)"}
+  guacamole: {class: hold, tag: guacamole, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  healthchecks.io: {class: hold, tag: healthchecks.io, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
+  heimdall: {class: hold, tag: heimdall, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  hello_world: {class: hold, tag: hello_world, reason: "typed gap test refuses it (an image has no tag (latest))"}
+  homeassistant: {class: hold, tag: homeassistant, reason: "typed gap test refuses it (a container on the host network)"}
+  homebridge: {class: hold, tag: homebridge, reason: "typed gap test refuses it (a container on the host network)"}
+  homepage: {class: hold, tag: homepage, reason: "typed gap test refuses it (a container with the docker socket)"}
+  ispyagentdvr: {class: hold, tag: ispyagentdvr, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  jackett: {class: hold, tag: jackett, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  jellyfin: {class: hold, tag: jellyfin, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  joomla: {class: hold, tag: joomla, reason: "typed gap test refuses it (uses the docker_network module)"}
+  komga: {class: hold, tag: komga, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  krusader: {class: hold, tag: krusader, reason: "typed gap test refuses it (a privileged container)"}
+  lidarr: {class: hold, tag: lidarr, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  mealie: {class: hold, tag: mealie, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  minecraft-bedrock-server: {class: hold, tag: minecraft-bedrock-server, reason: "typed gap test refuses it (an image has no tag (latest))"}
+  minecraft-server: {class: hold, tag: minecraft-server, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  minidlna: {class: hold, tag: minidlna, reason: "typed gap test refuses it (a container on the host network)"}
+  miniflux: {class: hold, tag: miniflux, reason: "typed gap test refuses it (uses the docker_network module)"}
+  mosquitto: {class: hold, tag: mosquitto, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  mumble: {class: hold, tag: mumble, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  mylar: {class: hold, tag: mylar, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  mymediaforalexa: {class: hold, tag: mymediaforalexa, reason: "typed gap test refuses it (a container on the host network)"}
+  n8n: {class: hold, tag: n8n, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  navidrome: {class: hold, tag: navidrome, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  netbootxyz: {class: hold, tag: netbootxyz, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  netdata: {class: hold, tag: netdata, reason: "typed gap test refuses it (uses the group module)"}
+  newspaper: {class: hold, tag: newspaper, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  nextcloud: {class: hold, tag: nextcloud, reason: "typed gap test refuses it (uses the docker_network module)"}
+  nomad: {class: hold, tag: nomad, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  nzbget: {class: hold, tag: nzbget, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  octoprint: {class: hold, tag: octoprint, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  ombi: {class: hold, tag: ombi, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  openhab: {class: hold, tag: openhab, reason: "typed gap test refuses it (uses the group module)"}
+  organizr: {class: hold, tag: organizr, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  endora_audio: {class: hold, tag: endora_audio, reason: "seed hold: live production or known drift (adopt branch first)"}
+  owntone: {class: hold, tag: owntone, reason: "typed gap test refuses it (a container on the host network)"}
+  overseerr: {class: hold, tag: overseerr, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  paperless_ng: {class: hold, tag: paperless_ng, reason: "typed gap test refuses it (uses the docker_network module)"}
+  piwigo: {class: hold, tag: piwigo, reason: "typed gap test refuses it (uses the docker_network module)"}
+  plex: {class: hold, tag: plex, reason: "typed gap test refuses it (a container on the host network)"}
+  portainer: {class: hold, tag: portainer, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  postgres: {class: hold, tag: postgres, reason: "typed gap test refuses it (uses the docker_network module)"}
+  prowlarr: {class: hold, tag: prowlarr, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  pyload: {class: hold, tag: pyload, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  pytivo: {class: hold, tag: pytivo, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  radarr: {class: hold, tag: radarr, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  romm: {class: hold, tag: romm, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  route53_ddns: {class: hold, tag: route53_ddns, reason: "seed hold: networking and DNS"}
+  rssbridge: {class: hold, tag: rssbridge, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  sabnzbd: {class: hold, tag: sabnzbd, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  sickchill: {class: hold, tag: sickchill, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  silverbullet: {class: hold, tag: silverbullet, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  sonarr: {class: hold, tag: sonarr, reason: "VPN-routed (gluetun tag): stays held with the VPN stack"}
+  speedtest-tracker: {class: hold, tag: speedtest-tracker, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  syncthing: {class: hold, tag: syncthing, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  tautulli: {class: hold, tag: tautulli, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  thelounge: {class: hold, tag: thelounge, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  threadfin: {class: hold, tag: threadfin, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  tiddlywiki: {class: hold, tag: tiddlywiki, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  timemachine: {class: hold, tag: timemachine, reason: "seed hold: host, kernel, mounts, reboots and the docker engine"}
+  traefik: {class: hold, tag: traefik, reason: "seed hold: networking and DNS"}
+  transmission: {class: hold, tag: transmission, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  transmission-with-openvpn: {class: hold, tag: transmission_with_openvpn, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  ubooquity: {class: hold, tag: ubooquity, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  utorrent: {class: hold, tag: utorrent, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  valheim: {class: hold, tag: valheim, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  virtual_desktop: {class: hold, tag: virtual_desktop, reason: "typed gap test refuses it (a privileged container)"}
+  wallabag: {class: hold, tag: wallabag, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  watchtower: {class: hold, tag: watchtower, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  backrest: {class: hold, tag: backrest, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  nas_maintenance: {class: hold, tag: nas_maintenance, reason: "seed hold: host-level jobs, backups and updates (root effects the check cannot show)"}
+  nas_apply: {class: hold, tag: nas_apply, reason: "seed hold: the runner itself"}
+  nas_apply_canary: {class: auto, tag: nas_apply_canary, reason: "the positive control: one text file under the docker folder, outside /home"}
+  wireshark: {class: hold, tag: wireshark, reason: "typed gap test refuses it (a container on the host network)"}
+  wireguard: {class: hold, tag: wireguard, reason: "seed hold: networking and DNS"}
+  woodpecker-ci: {class: hold, tag: woodpecker_ci, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  youtubedlmaterial: {class: hold, tag: youtubedlmaterial, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}
+  znc: {class: hold, tag: znc, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}

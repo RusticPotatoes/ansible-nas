@@ -1,0 +1,9 @@
+---
+# The scheduled runner's positive control (see README.md): one text file that the runner keeps in
+# step. On by default: it costs one tiny file and proves the runner can restore drift.
+nas_apply_canary_enabled: true
+
+# Under the docker folder, not /home: the runner's service cannot see /home (ProtectHome).
+nas_apply_canary_directory: "{{ docker_home }}/nas-apply-canary"
+nas_apply_canary_path: "{{ nas_apply_canary_directory }}/canary.txt"
+nas_apply_canary_text: "nas-apply canary: this line is kept in step by the scheduled runner.\n"
