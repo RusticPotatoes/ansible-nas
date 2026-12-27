@@ -23,12 +23,20 @@ ref name), hold check, syntax check, check, backstop, apply in a detached worktr
   (`nas_apply_ansible_core_version`, equal to `requirements-ansible.txt`; a test keeps them equal).
   ansible-core's own dependencies are not pinned (as with `make venv`). The runner checks the
   version and stops, saying so, if it differs.
-- **Collections and roles**: the pinned ones of `requirements.yml`, installed from empty folders
-  into `/usr/local/lib/nas-apply/ansible/` whenever that file changes (`--force` is never used), with
-  a stamp of the file's hash. A change to `requirements.yml` holds for the owner anyway; after the
-  owner approves it, run the role again (`make run TAGS=nas_apply`) to install the new pins. Until
-  then the runner stops at "the collections check" and changes nothing. If the git-sourced Endora
-  collection is not readable by root, put what the install needs in `nas_apply_install_env`.
+- **Collections and roles**: the pinned ones of `requirements.yml`, installed **offline** from a
+  local, hash-pinned cache; the runner never reaches the internet when it applies. `collections.lock`
+  (committed; names, versions and the sha256 of each tarball, no code) lists every item. By hand, as
+  the normal user, `make collection-cache ENDORA_REPO=<local Endora clone>` fills the cache folder
+  (`nas_apply_cache_dir`, default `/mnt/archive/ansible-cache`): Galaxy when it answers, else each
+  project's own tag; the private Endora collection is built from the local clone at the pinned
+  commit. The role copies the tarballs into the root-owned `/usr/local/lib/nas-apply/cache`, checks
+  every hash against the lock before and after the copy and installs with `--offline --no-deps`
+  into `/usr/local/lib/nas-apply/ansible/` (empty folders first, `--force` never). A missing tarball,
+  a wrong hash, or a lock that does not cover `requirements.yml` exactly stops the role with one plain
+  line and installs nothing. The role runs the install only when the lock or `requirements.yml`
+  changed; it records the installed lock, and the runner stops at "the collections check" (nothing
+  changes) unless the installed set equals the approved commit's lock. A change of a pin means:
+  `make collection-cache`, commit the lock, approve, then `make run TAGS=nas_apply`.
 - **Inventory**: `/etc/nas-apply/inventory.ini`, this machine over a local connection, no other host.
   The runner stops if it is missing (ansible would otherwise "run" on no hosts).
 - **known_hosts**: `/etc/nas-apply/known_hosts` holds the pinned host key of the deploy remote

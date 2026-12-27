@@ -13,15 +13,6 @@
     fail_msg: "The remote's host has no pinned key in nas_apply_known_hosts."
   when: nas_apply_enabled
 
-- name: Hash the requirements the pinned collections and roles come from
-  ansible.builtin.stat:
-    path: "{{ nas_apply_requirements_file }}"
-    checksum_algorithm: sha256
-  register: nas_apply_requirements_seen
-  delegate_to: localhost
-  become: false
-  when: nas_apply_enabled
-
 - name: Set up the runner
   when: nas_apply_enabled
   become: true
@@ -86,52 +77,8 @@
         virtualenv_command: "{{ nas_apply_python }} -m venv"
         state: present
 
-    - name: Put the requirements next to the install
-      ansible.builtin.copy:
-        src: "{{ nas_apply_requirements_file }}"
-        dest: "{{ nas_apply_ansible_dir }}/requirements.yml"
-        owner: root
-        group: root
-        mode: "0644"
-
-    - name: Read the stamp of the requirements the runner's collections came from
-      ansible.builtin.slurp:
-        src: "{{ nas_apply_requirements_stamp }}"
-      register: nas_apply_stamp_seen
-      failed_when: false
-
-    - name: Start the pinned installs from empty folders when the requirements changed
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - "{{ nas_apply_collections_path }}"
-        - "{{ nas_apply_roles_path }}"
-      when: nas_apply_stamp_seen.content | default('') | b64decode | trim != nas_apply_requirements_seen.stat.checksum
-
-    - name: Install the pinned collections
-      ansible.builtin.command: >-
-        {{ nas_apply_venv }}/bin/ansible-galaxy collection install
-        -r {{ nas_apply_ansible_dir }}/requirements.yml -p {{ nas_apply_collections_path }}
-      environment: "{{ nas_apply_install_env }}"
-      changed_when: true
-      when: nas_apply_stamp_seen.content | default('') | b64decode | trim != nas_apply_requirements_seen.stat.checksum
-
-    - name: Install the pinned roles
-      ansible.builtin.command: >-
-        {{ nas_apply_venv }}/bin/ansible-galaxy role install
-        -r {{ nas_apply_ansible_dir }}/requirements.yml -p {{ nas_apply_roles_path }}
-      environment: "{{ nas_apply_install_env }}"
-      changed_when: true
-      when: nas_apply_stamp_seen.content | default('') | b64decode | trim != nas_apply_requirements_seen.stat.checksum
-
-    - name: Record which requirements they were installed from (the runner stops when they change)
-      ansible.builtin.copy:
-        content: "{{ nas_apply_requirements_seen.stat.checksum }}\n"
-        dest: "{{ nas_apply_requirements_stamp }}"
-        owner: root
-        group: root
-        mode: "0644"
+    - name: Install the pinned collections and roles from the local cache (offline, hash-checked)
+      ansible.builtin.include_tasks: install_pinned.yml
 
     - name: Install the runner's inventory (this machine only, nothing else)
       ansible.builtin.copy:

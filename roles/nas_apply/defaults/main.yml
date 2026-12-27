@@ -43,8 +43,16 @@ nas_apply_requirements_stamp: "{{ nas_apply_ansible_dir }}/requirements.sha256"
 # The requirements the install reads: this repository's own, on the machine the owner runs the
 # role from (it is hashed there and copied to the NAS, so the controller's path is meant).
 nas_apply_requirements_file: "{{ playbook_dir }}/requirements.yml"  # noqa: nas-controller-path
-# Extra environment for the install only (for example, access to a private collection's repository).
-nas_apply_install_env: {}
+# The lock of the pinned set (names, versions, sha256 of every tarball; no code), next to this
+# playbook. The tarballs are in nas_apply_cache_dir on the NAS, filled once by hand by the normal
+# user with `make collection-cache`; the role copies them into the root-owned nas_apply_cache_path,
+# checks every hash against the lock and installs offline: the runner never reaches the internet.
+nas_apply_lock_file: "{{ playbook_dir }}/collections.lock"  # noqa: nas-controller-path
+nas_apply_cache_dir: /mnt/archive/ansible-cache
+nas_apply_cache_path: "{{ nas_apply_lib_dir }}/cache"
+# Who owns the root-owned copies (root; only the tests change this).
+nas_apply_file_owner: root
+nas_apply_file_group: root
 
 # The host keys the deploy key's ssh trusts, and nothing else: the remote's host must be listed.
 # GitHub's ed25519 key (fingerprint SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU, from

@@ -26,6 +26,7 @@ TASKS = ("NAS_APPLY_TASKS", ROLE / "tasks" / "main.yml")
 DEFAULTS = ("NAS_APPLY_ROLE_DEFAULTS", ROLE / "defaults" / "main.yml")
 CONFIG = ("NAS_APPLY_CONFIG_TPL", ROLE / "templates" / "config.ini.j2")
 REQS = ("NAS_APPLY_REQUIREMENTS", REPO / "requirements.yml")
+INSTALL = ("NAS_APPLY_INSTALL_TASKS", ROLE / "tasks" / "install_pinned.yml")
 INVENTORY = ("NAS_APPLY_INVENTORY", ROLE / "files" / "inventory.ini")
 RUNNER = ("NAS_APPLY_RUNNER", ROLE / "files" / "nas-apply")
 
@@ -68,8 +69,8 @@ MUTANTS = {
         REQS, "  - name: ansible.posix\n    version: 2.2.2\n", "  - name: ansible.posix\n",
         [f"{T}.VenvAndCollections.test_every_collection_and_role_in_requirements_is_pinned"]),
     "collections-refreshed-with-force": (
-        TASKS, "-r {{ nas_apply_ansible_dir }}/requirements.yml -p {{ nas_apply_collections_path }}",
-        "-r {{ nas_apply_ansible_dir }}/requirements.yml -p {{ nas_apply_collections_path }} --force",
+        INSTALL, "collection install --offline --no-deps",
+        "collection install --offline --no-deps --force",
         [f"{T}.VenvAndCollections.test_the_role_installs_the_pinned_requirements_into_root_owned_folders_once_per_change"]),
     "config-forgets-the-stamp": (
         CONFIG, "requirements_stamp = {{ nas_apply_requirements_stamp }}\n", "",
@@ -117,6 +118,7 @@ MUTANTS = {
 CONTROL = {
     APPROVE: [f"{T}.ApproveSigns.test_an_encrypted_key_signs_and_only_the_tag_is_pushed"],
     TASKS: [f"{T}.VenvAndCollections", f"{T}.KnownHosts"],
+    INSTALL: [f"{T}.VenvAndCollections.test_the_role_installs_the_pinned_requirements_into_root_owned_folders_once_per_change"],
     RUNNER: [f"{T}.Preflight"],
 }
 

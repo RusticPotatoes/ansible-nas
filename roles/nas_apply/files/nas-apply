@@ -352,6 +352,56 @@ class Runner:
             if not installed or installed != wanted:
                 raise Stop("House settings: stopped at the collections check (they are not the "
                            "ones this change pins; the owner runs the installer); nothing changed.")
+        if cfg.get("lock_installed"):
+            self.check_installed_set(cfg)
+
+    def check_installed_set(self, cfg):
+        """The installed collections and roles must be exactly the approved commit's collections.lock
+        (which in turn must cover its requirements.yml): same file, same pins, same versions on disk."""
+        def stop(why):
+            raise Stop(f"House settings: stopped at the collections check ({why}); nothing changed.")
+        try:
+            with open(os.path.join(self.worktree, "collections.lock"), "rb") as f:
+                approved = f.read()
+            with open(cfg["lock_installed"], "rb") as f:
+                installed = f.read()
+            entries = json.loads(approved)["entries"]
+            with open(os.path.join(self.worktree, "requirements.yml"), encoding="utf-8") as f:
+                wanted = self.requirement_pairs(f.read())
+        except (OSError, ValueError, KeyError, TypeError, ImportError):
+            stop("the lock or the installed copy of it is missing")
+        if hashlib.sha256(approved).digest() != hashlib.sha256(installed).digest():
+            stop("the installed set is not the one this change locks; the owner runs the installer")
+        if sorted((e["requirement"], str(e["version"])) for e in entries) != wanted:
+            stop("the lock does not cover this change's requirements")
+        for entry in entries:
+            if not self.installed_matches(cfg, entry):
+                stop(f"{entry['name']} on disk is not the locked version")
+
+    @staticmethod
+    def requirement_pairs(text):
+        import yaml
+        data = yaml.safe_load(text) or {}
+        return sorted((e["name"], str(e["version"]))
+                      for e in (data.get("roles") or []) + (data.get("collections") or []))
+
+    @staticmethod
+    def installed_matches(cfg, entry):
+        """One locked item on disk at its locked version (collection MANIFEST or role install info)."""
+        import yaml
+        want = str(entry["installed_version"])
+        try:
+            if entry["kind"] == "collection":
+                namespace, name = entry["name"].split(".", 1)
+                path = os.path.join(cfg["collections_path"], "ansible_collections", namespace, name,
+                                    "MANIFEST.json")
+                with open(path, encoding="utf-8") as f:
+                    return str(json.load(f)["collection_info"]["version"]) == want
+            path = os.path.join(cfg["roles_path"], entry["name"], "meta", ".galaxy_install_info")
+            with open(path, encoding="utf-8") as f:
+                return str((yaml.safe_load(f) or {}).get("version")) == want
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
 
     def play(self, phase, cmd):
         env = {**os.environ, "HOME": self.private, "ANSIBLE_NOCOLOR": "1",

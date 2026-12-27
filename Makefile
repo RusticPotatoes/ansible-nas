@@ -15,7 +15,7 @@ LOCKCMD ?= flock -n $(NAS_LOCK)
 RUN_STEPS = $(MAKE) --no-print-directory run-steps TAGS="$(TAGS)"
 REMOTE_LOCKCMD = $(if $(filter command line,$(origin LOCKCMD)),$(LOCKCMD),misc/with-nas-lock.sh $(NAS_HOST) $(NAS_LOCK) --)
 
-.PHONY: deploy syntax tags run run-steps run-remote venv t3 builders approve
+.PHONY: deploy syntax tags run run-steps run-remote venv t3 builders approve collection-cache
 
 # Where the ansible commands come from: the system's (empty, on the NAS) or the venv's.
 BIN ?=
@@ -25,6 +25,8 @@ PLAY = $(BIN)ansible-playbook -i $(INVENTORY) $(PLAYBOOK) -e @$(VAULT_FILE) $(VA
 # showing what would change, then apply only on a yes. EXTRA passes more flags; by default -K,
 # so sudo's password is asked for (once for the dry run, once for the real one).
 #   make run TAGS=openbao,pihole
+# OFFLINE=1 skips the two ansible-galaxy installs (the nas_apply role installs the runner's own set
+# from the local hash-pinned cache; use it when Galaxy is down and the roles are already installed).
 EXTRA ?= -K
 run:
 	@test -n "$(TAGS)" || { echo "usage: make run TAGS=openbao,pihole"; exit 1; }
@@ -32,8 +34,8 @@ run:
 
 run-steps:
 	git pull --ff-only
-	$(BIN)ansible-galaxy collection install -r requirements.yml --force
-	$(BIN)ansible-galaxy role install -r requirements.yml
+	$(if $(OFFLINE),@echo "OFFLINE: not installing collections and roles from the internet",$(BIN)ansible-galaxy collection install -r requirements.yml --force)
+	$(if $(OFFLINE),,$(BIN)ansible-galaxy role install -r requirements.yml)
 	$(PLAY) --tags "$(TAGS)" --check --diff $(EXTRA)
 	@printf 'Apply these changes? [y/N] '; read answer; \
 		[ "$$answer" = y ] || [ "$$answer" = Y ] || { echo "Nothing applied."; exit 1; }
@@ -55,6 +57,16 @@ COMMIT ?=
 approve:
 	@test -n "$(KEY)" || { echo "usage: make approve KEY=~/.ssh/nas-apply-signing.pub [COMMIT=<sha>]"; exit 1; }
 	APPROVE_KEY="$(KEY)" $(if $(COMMIT),APPROVE_COMMIT="$(COMMIT)") sh misc/approve.sh
+
+# Fill (or check) the local cache of the tarballs the NAS runner installs its collections and roles
+# from, and write their hashes to collections.lock. Run it ON THE NAS as the normal user (never
+# root). Galaxy when it answers, else each project's own tag; the private Endora collection is built
+# from your local clone of it at the pinned commit (ENDORA_REPO, read only). CHECK=1 only verifies.
+#   make collection-cache ENDORA_REPO=~/repos/<your Endora clone>
+CACHE ?= /mnt/archive/ansible-cache
+ENDORA_REPO ?=
+collection-cache:
+	python3 misc/collection-cache.py --cache "$(CACHE)" $(if $(ENDORA_REPO),--local-repo "$(ENDORA_REPO)") $(if $(CHECK),--check) $(CACHE_ARGS)
 
 # T3 Code remotes: Node.js, the Claude, Codex and Antigravity CLIs and T3 Code's service on every
 # machine in the [t3] group of inventories/t3.ini (git-ignored; see

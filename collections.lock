@@ -1,0 +1,67 @@
+{
+  "entries": [
+    {
+      "kind": "collection",
+      "name": "ansible.posix",
+      "requirement": "ansible.posix",
+      "version": "2.2.2",
+      "installed_version": "2.2.2",
+      "file": "ansible-posix-2.2.2.tar.gz",
+      "sha256": "cfeaa6efd86caa839047ecfc01ee9d2d7f21b4c388fde747625c86699ddc9765"
+    },
+    {
+      "kind": "collection",
+      "name": "community.docker",
+      "requirement": "community.docker",
+      "version": "4.8.9",
+      "installed_version": "4.8.9",
+      "file": "community-docker-4.8.9.tar.gz",
+      "sha256": "d491fb778ba80a882cd8c5ec1ea1e347c91839030c07c72c968b2215a382d00e"
+    },
+    {
+      "kind": "collection",
+      "name": "community.general",
+      "requirement": "community.general",
+      "version": "11.4.9",
+      "installed_version": "11.4.9",
+      "file": "community-general-11.4.9.tar.gz",
+      "sha256": "453f20468855774529e9b35b267492ff811bf85ddbd39b21591ed1ef874dd029"
+    },
+    {
+      "kind": "collection",
+      "name": "endora.homelab",
+      "requirement": "https://github.com/RusticPotatos/Endora.git#/deploy/ansible/collection/",
+      "version": "a0806e313b36c397f9c8d9e3e1d6a52e8adadd3a",
+      "installed_version": "0.14.0",
+      "file": "endora-homelab-0.14.0-a0806e313b36.tar.gz",
+      "sha256": "044e522d5740caff63c169dc23ab03eed1c2fb4999eec97b2a25d8ab9f255065"
+    },
+    {
+      "kind": "collection",
+      "name": "vladgh.samba",
+      "requirement": "vladgh.samba",
+      "version": "3.5.1",
+      "installed_version": "3.5.1",
+      "file": "vladgh-samba-3.5.1.tar.gz",
+      "sha256": "4c62afefedb34bf94fff37f62832eb0d076314831c8b129ced5ecacf1dd94a01"
+    },
+    {
+      "kind": "role",
+      "name": "geerlingguy.docker",
+      "requirement": "geerlingguy.docker",
+      "version": "7.1.0",
+      "installed_version": "7.1.0",
+      "file": "geerlingguy.docker-7.1.0.tar.gz",
+      "sha256": "453da920c1f8097d3dea0ec862538b267deebcfe94af5851c65097246348926a"
+    },
+    {
+      "kind": "role",
+      "name": "geerlingguy.nfs",
+      "requirement": "geerlingguy.nfs",
+      "version": "2.0.0",
+      "installed_version": "2.0.0",
+      "file": "geerlingguy.nfs-2.0.0.tar.gz",
+      "sha256": "d480b4e20598e04628e37f054c1dc6733e795784ea0ffe88210ee1925b7c7de9"
+    }
+  ]
+}

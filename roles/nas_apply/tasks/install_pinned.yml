@@ -1,0 +1,186 @@
+---
+# The runner's collections and roles, installed from the local cache and never from the internet:
+# every tarball is hashed against collections.lock before AND after it is copied into the
+# root-owned folder (the cache belongs to a normal user, the copy to root), and the install is
+# `--offline`. Any missing file, wrong hash or uncovered requirement stops here with one plain
+# line and nothing is installed. Included from main.yml; runs only when the lock or the
+# requirements changed since the last install.
+- name: Look for the lock of the pinned collections and roles
+  ansible.builtin.stat:
+    path: "{{ nas_apply_lock_file }}"
+    checksum_algorithm: sha256
+  register: nas_apply_lock_seen
+  delegate_to: localhost
+  become: false
+
+- name: Stop when collections.lock is missing
+  ansible.builtin.assert:
+    that: nas_apply_lock_seen.stat.exists
+    fail_msg: "collections.lock is missing: run make collection-cache first. Nothing was installed."
+    quiet: true
+
+- name: Hash the requirements the pinned collections and roles come from
+  ansible.builtin.stat:
+    path: "{{ nas_apply_requirements_file }}"
+    checksum_algorithm: sha256
+  register: nas_apply_requirements_seen
+  delegate_to: localhost
+  become: false
+
+- name: Read the lock and what requirements.yml asks for
+  ansible.builtin.set_fact:
+    nas_apply_lock: "{{ (lookup('ansible.builtin.file', nas_apply_lock_file) | from_json).entries }}"
+    nas_apply_wanted: >-
+      {{ (lookup('ansible.builtin.file', nas_apply_requirements_file) | from_yaml).roles | default([])
+      + (lookup('ansible.builtin.file', nas_apply_requirements_file) | from_yaml).collections | default([]) }}
+
+- name: Stop unless the lock covers requirements.yml exactly, with the same versions
+  ansible.builtin.assert:
+    that:
+      - >-
+        (nas_apply_wanted | map(attribute='name') | zip(nas_apply_wanted | map(attribute='version') | map('string'))
+        | map('join', '@') | sort | list)
+        == (nas_apply_lock | map(attribute='requirement') | zip(nas_apply_lock | map(attribute='version'))
+        | map('join', '@') | sort | list)
+      - >-
+        nas_apply_lock | map(attribute='file') | select('match', '^[A-Za-z0-9._+-]+[.]tar[.]gz$') | list | length
+        == nas_apply_lock | length
+    fail_msg: >-
+      collections.lock does not cover requirements.yml exactly (a pin changed without
+      make collection-cache, or a file name is not a plain name). Nothing was installed.
+    quiet: true
+
+- name: Read what the last install was made from
+  ansible.builtin.slurp:
+    src: "{{ nas_apply_requirements_stamp }}"
+  register: nas_apply_stamp_seen
+  failed_when: false
+
+- name: Hash the lock that was installed last time
+  ansible.builtin.stat:
+    path: "{{ nas_apply_ansible_dir }}/collections.lock"
+    checksum_algorithm: sha256
+  register: nas_apply_installed_lock_seen
+
+- name: Install only when the requirements or the lock changed since the last install
+  when: >-
+    (nas_apply_stamp_seen.content | default('') | b64decode | trim) != nas_apply_requirements_seen.stat.checksum
+    or (nas_apply_installed_lock_seen.stat.checksum | default('')) != nas_apply_lock_seen.stat.checksum
+  block:
+    - name: Hash every tarball in the cache folder
+      ansible.builtin.stat:
+        path: "{{ nas_apply_cache_dir }}/{{ item.file }}"
+        checksum_algorithm: sha256
+      register: nas_apply_cache_seen
+      loop: "{{ nas_apply_lock }}"
+      loop_control:
+        label: "{{ item.file }}"
+
+    - name: Stop when a tarball is missing from the cache
+      ansible.builtin.assert:
+        that: item.stat.exists
+        fail_msg: "{{ item.item.file }} is missing from the cache {{ nas_apply_cache_dir }}: run make collection-cache. Nothing was installed."
+        quiet: true
+      loop: "{{ nas_apply_cache_seen.results }}"
+      loop_control:
+        label: "{{ item.item.file }}"
+
+    - name: Stop when a tarball in the cache does not match the lock
+      ansible.builtin.assert:
+        that: item.stat.checksum == item.item.sha256
+        fail_msg: "{{ item.item.file }} does not match the lock (sha256). Nothing was installed."
+        quiet: true
+      loop: "{{ nas_apply_cache_seen.results }}"
+      loop_control:
+        label: "{{ item.item.file }}"
+
+    - name: Start the root-owned copy folder empty
+      ansible.builtin.file:
+        path: "{{ nas_apply_cache_path }}"
+        state: "{{ item }}"
+        owner: "{{ nas_apply_file_owner }}"
+        group: "{{ nas_apply_file_group }}"
+        mode: "0755"
+      loop: [absent, directory]
+
+    - name: Copy the tarballs into the root-owned folder
+      ansible.builtin.copy:
+        src: "{{ nas_apply_cache_dir }}/{{ item.file }}"
+        dest: "{{ nas_apply_cache_path }}/{{ item.file }}"
+        remote_src: true
+        owner: "{{ nas_apply_file_owner }}"
+        group: "{{ nas_apply_file_group }}"
+        mode: "0644"
+      loop: "{{ nas_apply_lock }}"
+      loop_control:
+        label: "{{ item.file }}"
+
+    - name: Hash the copies in the root-owned folder
+      ansible.builtin.stat:
+        path: "{{ nas_apply_cache_path }}/{{ item.file }}"
+        checksum_algorithm: sha256
+      register: nas_apply_copies_seen
+      loop: "{{ nas_apply_lock }}"
+      loop_control:
+        label: "{{ item.file }}"
+
+    - name: Stop unless every one of the copies in the root-owned folder is the locked one
+      ansible.builtin.assert:
+        that: item.stat.checksum == item.item.sha256
+        fail_msg: "{{ item.item.file }} does not match the lock after the copy (sha256). Nothing was installed."
+        quiet: true
+      loop: "{{ nas_apply_copies_seen.results }}"
+      loop_control:
+        label: "{{ item.item.file }}"
+
+    - name: Forget what the old install was made from, then start the pinned installs from empty folders
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ nas_apply_requirements_stamp }}"
+        - "{{ nas_apply_ansible_dir }}/collections.lock"
+        - "{{ nas_apply_collections_path }}"
+        - "{{ nas_apply_roles_path }}"
+
+    - name: Install the pinned collections from the verified copies (offline, no dependencies fetched)
+      ansible.builtin.command:
+        cmd: >-
+          {{ nas_apply_venv }}/bin/ansible-galaxy collection install --offline --no-deps
+          -p {{ nas_apply_collections_path }}
+          {% for e in nas_apply_lock if e.kind == 'collection' %}{{ nas_apply_cache_path }}/{{ e.file }} {% endfor %}
+      changed_when: true
+
+    - name: Install the pinned roles from the verified copies (offline)
+      ansible.builtin.command:
+        cmd: >-
+          {{ nas_apply_venv }}/bin/ansible-galaxy role install -p {{ nas_apply_roles_path }}
+          {{ nas_apply_cache_path }}/{{ item.file }},{{ item.version }},{{ item.name }}
+      loop: "{{ nas_apply_lock | selectattr('kind', 'equalto', 'role') | list }}"
+      loop_control:
+        label: "{{ item.name }}"
+      changed_when: true
+
+    - name: Put the requirements next to the install
+      ansible.builtin.copy:
+        src: "{{ nas_apply_requirements_file }}"
+        dest: "{{ nas_apply_ansible_dir }}/requirements.yml"
+        owner: "{{ nas_apply_file_owner }}"
+        group: "{{ nas_apply_file_group }}"
+        mode: "0644"
+
+    - name: Record the lock that was installed (the runner stops when the installed set is not it)
+      ansible.builtin.copy:
+        src: "{{ nas_apply_lock_file }}"
+        dest: "{{ nas_apply_ansible_dir }}/collections.lock"
+        owner: "{{ nas_apply_file_owner }}"
+        group: "{{ nas_apply_file_group }}"
+        mode: "0644"
+
+    - name: Record which requirements they were installed from
+      ansible.builtin.copy:
+        content: "{{ nas_apply_requirements_seen.stat.checksum }}\n"
+        dest: "{{ nas_apply_requirements_stamp }}"
+        owner: "{{ nas_apply_file_owner }}"
+        group: "{{ nas_apply_file_group }}"
+        mode: "0644"

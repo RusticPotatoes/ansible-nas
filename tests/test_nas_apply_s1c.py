@@ -39,6 +39,8 @@ CONFIG_TPL = Path(os.environ.get("NAS_APPLY_CONFIG_TPL", ROLE / "templates" / "c
 REQUIREMENTS = Path(os.environ.get("NAS_APPLY_REQUIREMENTS", REPO / "requirements.yml"))
 MAKEFILE = Path(os.environ.get("NAS_APPLY_MAKEFILE", REPO / "Makefile"))
 INVENTORY = Path(os.environ.get("NAS_APPLY_INVENTORY", ROLE / "files" / "inventory.ini"))
+# since S1d the installs live in their own task file (offline, from the hash-pinned cache)
+INSTALL = Path(os.environ.get("NAS_APPLY_INSTALL_TASKS", ROLE / "tasks" / "install_pinned.yml"))
 
 PASSPHRASE = "synthetic-passphrase-not-real"
 # GitHub's published ed25519 host key fingerprint (docs.github.com, "GitHub's SSH key fingerprints").
@@ -396,23 +398,22 @@ class VenvAndCollections(unittest.TestCase):
                 self.assertRegex(str(entry["version"]), r"^[0-9]+\.[0-9]+\.[0-9]+$", entry)
 
     def test_the_role_installs_the_pinned_requirements_into_root_owned_folders_once_per_change(self):
-        commands = [t for t in task_with("ansible.builtin.command")
-                    if "ansible-galaxy" in json.dumps(t)]
+        install = list(tasks_flat(yaml.safe_load(INSTALL.read_text())))
+        commands = [t for t in install if "ansible.builtin.command" in t
+                    and "ansible-galaxy" in json.dumps(t)]
         joined = json.dumps(commands)
         self.assertIn("collection install", joined)
         self.assertIn("role install", joined)
         self.assertNotIn("--force", joined)  # a pinned install, never a refresh
         self.assertNotIn("--upgrade", joined)
         self.assertNotIn("-U ", joined)
-        self.assertIn("requirements", joined)
         defaults = role_defaults()
         for key in ("nas_apply_collections_path", "nas_apply_roles_path"):
             self.assertTrue(render(defaults[key]).startswith("/usr/local/lib/nas-apply/"), key)
-        for task in commands:  # skipped when the stamp already matches this requirements file
-            self.assertIn("when", task)
-            self.assertIn("stamp", str(task["when"]))
-        stamp = [t for t in tasks_flat() if "ansible.builtin.copy" in t
-                 and "stamp" in json.dumps(t)]
+        # skipped when the stamp and the installed lock already match (they sit in one block)
+        blocks = [t for t in yaml.safe_load(INSTALL.read_text()) if "block" in t]
+        self.assertTrue(blocks and "stamp" in str(blocks[0]["when"]))
+        stamp = [t for t in install if "ansible.builtin.copy" in t and "stamp" in json.dumps(t)]
         self.assertTrue(stamp, "the stamp of what was installed is not written")
 
     def test_the_config_names_the_collections_roles_and_stamp(self):

@@ -50,3 +50,7 @@ vault_password*.txt
 
 # T3 Code remotes (make run-t3); the owner's hosts
 inventories/t3.ini
+
+# The runner's local tarball cache (make collection-cache): hashes live in collections.lock, never the code
+ansible-cache/
+*.tar.gz

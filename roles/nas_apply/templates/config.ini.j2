@@ -10,6 +10,7 @@ ansible_core_version = {{ nas_apply_ansible_core_version }}
 collections_path = {{ nas_apply_collections_path }}
 roles_path = {{ nas_apply_roles_path }}
 requirements_stamp = {{ nas_apply_requirements_stamp }}
+lock_installed = {{ nas_apply_ansible_dir }}/collections.lock
 callback_plugins = {{ nas_apply_lib_dir }}/callback_plugins
 stdout_callback = nas_apply_json
 ansible_vault = {{ nas_apply_venv }}/bin/ansible-vault
