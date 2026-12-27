@@ -54,6 +54,7 @@ roles:
   endora.homelab.endora_terminal_agent: {class: hold, tag: endora_terminal_agent, reason: "seed hold: Endora production roles (owner gate 3); a pin bump is a requirements.yml change"}
   openbao: {class: hold, tag: openbao, reason: "seed hold: secrets"}
   endora.homelab.endora: {class: hold, tag: endora, reason: "seed hold: Endora production roles (owner gate 3); a pin bump is a requirements.yml change"}
+  searxng: {class: hold, tag: searxng, reason: "new role; waits for the check-only baseline (S2) before it runs by itself"}
   open-webui: {class: hold, tag: open-webui, reason: "passes the typed gap test; waits for the check-only baseline (S2) before it runs by itself"}
   odysseus: {class: hold, tag: odysseus, reason: "typed gap test refuses it (uses the docker_network module)"}
   kokoro-fastapi: {class: hold, tag: kokoro-fastapi, reason: "typed gap test refuses it (an image tracks latest, stable or beta)"}

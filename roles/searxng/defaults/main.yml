@@ -30,10 +30,18 @@ searxng_log_max_size: 5m
 searxng_log_max_file: "2"
 
 # search
+# mojeek is inactive upstream (Proof of Work CAPTCHA), so it is not listed. brave and duckduckgo news are
+# left out too: both are blocked from the NAS host address (measured 2026-12-27). Wikipedia is added by the
+# template only when searxng_contact_url is set, because it refuses to load without one.
 searxng_engines:
   - duckduckgo
-  - mojeek
-  - wikipedia
+  - qwant news
+# Engines kept only because another engine shares their network (qwant news uses the qwant network).
+# They stay disabled as the image ships them.
+searxng_engines_network_only:
+  - qwant
+# A generic project page, never a personal address. Empty (the default) leaves wikipedia out.
+searxng_contact_url: "{{ vault_searxng_contact_url | default('') }}"
 searxng_request_timeout: 3.0
 searxng_max_request_timeout: 4.0
 

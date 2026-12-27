@@ -2,12 +2,29 @@
 use_default_settings:
   engines:
     keep_only:
-{% for engine in searxng_engines %}
+{% for engine in searxng_engines + searxng_engines_network_only %}
       - {{ engine }}
 {% endfor %}
+{% if searxng_contact_url | length > 0 %}
+      - wikipedia
+{% endif %}
+
+# keep_only does not enable an engine that the image ships disabled (qwant news), so name each one.
+engines:
+{% for engine in searxng_engines %}
+  - name: {{ engine }}
+    disabled: false
+{% endfor %}
+{% if searxng_contact_url | length > 0 %}
+  - name: wikipedia
+    disabled: false
+{% endif %}
 
 general:
   debug: false
+{% if searxng_contact_url | length > 0 %}
+  contact_url: {{ searxng_contact_url | to_json }}
+{% endif %}
 
 server:
   limiter: false

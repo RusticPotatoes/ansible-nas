@@ -5,7 +5,7 @@ title: "SearXNG"
 Homepage: [https://github.com/searxng/searxng](https://github.com/searxng/searxng)
 
 A metasearch engine. This role runs it as a private, keyless web-lookup backend for other services on the
-NAS: it answers JSON queries on loopback only, searches DuckDuckGo, Mojeek and Wikipedia, and keeps no state.
+NAS: it answers JSON queries on loopback only, searches DuckDuckGo and Qwant News (plus Wikipedia when `searxng_contact_url` is set), and keeps no state.
 
 ## Usage
 
