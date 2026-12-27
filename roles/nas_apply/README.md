@@ -17,6 +17,29 @@ ref name), hold check, syntax check, check, backstop, apply in a detached worktr
   and `/etc/credstore/nas-apply.vault.yml` (root, 0600) by hand; the role only creates the folder.
 - **First run of the role** (before `/run/nas-apply` exists): `make run-remote TAGS=nas_apply LOCKCMD=`.
 
+## What the runner stands on (installed by the role, root-owned, so the runner cannot change it)
+
+- **Its own ansible**: a venv at `/usr/local/lib/nas-apply/venv` with `ansible-core` pinned exactly
+  (`nas_apply_ansible_core_version`, equal to `requirements-ansible.txt`; a test keeps them equal).
+  ansible-core's own dependencies are not pinned (as with `make venv`). The runner checks the
+  version and stops, saying so, if it differs.
+- **Collections and roles**: the pinned ones of `requirements.yml`, installed from empty folders
+  into `/usr/local/lib/nas-apply/ansible/` whenever that file changes (`--force` is never used), with
+  a stamp of the file's hash. A change to `requirements.yml` holds for the owner anyway; after the
+  owner approves it, run the role again (`make run TAGS=nas_apply`) to install the new pins. Until
+  then the runner stops at "the collections check" and changes nothing. If the git-sourced Endora
+  collection is not readable by root, put what the install needs in `nas_apply_install_env`.
+- **Inventory**: `/etc/nas-apply/inventory.ini`, this machine over a local connection, no other host.
+  The runner stops if it is missing (ansible would otherwise "run" on no hosts).
+- **known_hosts**: `/etc/nas-apply/known_hosts` holds the pinned host key of the deploy remote
+  (`nas_apply_known_hosts`, GitHub's ed25519 key; a test checks its published fingerprint). The
+  runner's git ssh trusts only that file (`StrictHostKeyChecking=yes`, no global known_hosts), and
+  the role refuses a `nas_apply_remote` whose host is not listed.
+- **Approving** is on the owner's Mac: `make approve KEY=<public key file>` (`misc/approve.sh`)
+  signs `approved/<UTC stamp>` on the tip of `origin/develop` and pushes only that tag. It refuses an
+  unprotected key file (set `APPROVE_ALLOW_UNENCRYPTED=yes` to accept that), refuses a commit that
+  is not on `develop`, and checks that the signed name equals the ref name before it pushes.
+
 ## What may run by itself (`auto-apply.yml`)
 
 `auto-apply.yml` at the repository root lists every role of `nas.yml` as `auto` or `hold`, with a

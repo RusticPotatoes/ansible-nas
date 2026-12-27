@@ -5,11 +5,15 @@ remote = {{ nas_apply_remote }}
 branch = {{ nas_apply_branch }}
 allowed_signers = {{ nas_apply_config_dir }}/allowed_signers
 lock = {{ nas_apply_run_dir }}/apply.lock
-ansible_playbook = {{ nas_apply_home }}/private/venv/bin/ansible-playbook
+ansible_playbook = {{ nas_apply_venv }}/bin/ansible-playbook
+ansible_core_version = {{ nas_apply_ansible_core_version }}
+collections_path = {{ nas_apply_collections_path }}
+roles_path = {{ nas_apply_roles_path }}
+requirements_stamp = {{ nas_apply_requirements_stamp }}
 callback_plugins = {{ nas_apply_lib_dir }}/callback_plugins
 stdout_callback = nas_apply_json
-ansible_vault = {{ nas_apply_home }}/private/venv/bin/ansible-vault
-inventory = inventories/auto-apply.ini
+ansible_vault = {{ nas_apply_venv }}/bin/ansible-vault
+inventory = {{ nas_apply_config_dir }}/inventory.ini
 playbook = nas.yml
 mode = {{ nas_apply_mode }}
-git_ssh_command = ssh -i {{ nas_apply_home }}/private/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes
+git_ssh_command = ssh -i {{ nas_apply_home }}/private/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile={{ nas_apply_config_dir }}/known_hosts -o GlobalKnownHostsFile=/dev/null

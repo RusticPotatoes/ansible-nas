@@ -25,6 +25,34 @@ nas_apply_credstore_dir: /etc/credstore
 # The runner's root-owned code: its callback plugin (the secret-free log format) lives here.
 nas_apply_lib_dir: /usr/local/lib/nas-apply
 
+# The runner's own ansible, root-owned so the runner cannot change the code it runs: a venv with
+# ansible-core pinned exactly (the version in requirements-ansible.txt, the one the NAS tested), and
+# the pinned collections and roles of requirements.yml installed once per change of that file. The
+# runner stops (never "runs on nothing") when any of them is missing or out of date.
+nas_apply_ansible_core_version: "2.16.3"
+nas_apply_python: python3.12
+nas_apply_packages:
+  - python3-venv
+  - python3-yaml
+  - git
+nas_apply_venv: "{{ nas_apply_lib_dir }}/venv"
+nas_apply_ansible_dir: "{{ nas_apply_lib_dir }}/ansible"
+nas_apply_collections_path: "{{ nas_apply_ansible_dir }}/collections"
+nas_apply_roles_path: "{{ nas_apply_ansible_dir }}/roles"
+nas_apply_requirements_stamp: "{{ nas_apply_ansible_dir }}/requirements.sha256"
+# The requirements the install reads: this repository's own, on the machine the owner runs the
+# role from (it is hashed there and copied to the NAS, so the controller's path is meant).
+nas_apply_requirements_file: "{{ playbook_dir }}/requirements.yml"  # noqa: nas-controller-path
+# Extra environment for the install only (for example, access to a private collection's repository).
+nas_apply_install_env: {}
+
+# The host keys the deploy key's ssh trusts, and nothing else: the remote's host must be listed.
+# GitHub's ed25519 key (fingerprint SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU, from
+# GitHub's published fingerprints); a test checks the fingerprint, so a changed line is caught.
+nas_apply_known_hosts:
+  - host: github.com
+    key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+
 # The runner's folders and their modes. private/ (clone, venv, logs, state, latch) is the
 # account's alone; control/ (the pause file) and status.txt are for the control group.
 nas_apply_layout:

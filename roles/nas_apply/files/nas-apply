@@ -21,6 +21,7 @@ import argparse
 import configparser
 import datetime
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -319,6 +320,39 @@ class Runner:
                 cmd += ["--skip-tags", ",".join(skip)]
         return cmd + list(extra)
 
+    def preflight(self):
+        """What the run stands on must be there, else it says so: ansible on a missing inventory
+        "runs" on no hosts and would report the house in step. Each stop says nothing changed."""
+        cfg = self.cfg
+        binary = cfg["ansible_playbook"].split()[0]
+        if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+            raise Stop("House settings: stopped at the runner's ansible (it is not installed); "
+                       "nothing changed.")
+        inventory = os.path.join(self.worktree, cfg["inventory"])  # absolute stays absolute
+        if not os.path.isfile(inventory):
+            raise Stop("House settings: stopped at the inventory (the file is missing); "
+                       "nothing changed.")
+        want = cfg.get("ansible_core_version")
+        if want:
+            seen = subprocess.run([*cfg["ansible_playbook"].split(), "--version"],
+                                  capture_output=True, text=True, env={**os.environ, "HOME": self.private})
+            first = (seen.stdout.splitlines() or [""])[0]
+            if seen.returncode or f"[core {want}]" not in first:
+                raise Stop("House settings: stopped at the runner's ansible (not the pinned "
+                           "version); nothing changed.")
+        stamp = cfg.get("requirements_stamp")
+        if stamp:
+            try:
+                with open(os.path.join(self.worktree, "requirements.yml"), "rb") as f:
+                    wanted = hashlib.sha256(f.read()).hexdigest()
+                with open(stamp, encoding="utf-8") as f:
+                    installed = f.read().strip()
+            except OSError:
+                installed = wanted = None
+            if not installed or installed != wanted:
+                raise Stop("House settings: stopped at the collections check (they are not the "
+                           "ones this change pins; the owner runs the installer); nothing changed.")
+
     def play(self, phase, cmd):
         env = {**os.environ, "HOME": self.private, "ANSIBLE_NOCOLOR": "1",
                "ANSIBLE_STDOUT_CALLBACK": self.cfg["stdout_callback"],
@@ -326,6 +360,11 @@ class Runner:
                "ANSIBLE_DIFF_ALWAYS": "0", "ANSIBLE_DISPLAY_ARGS_TO_STDOUT": "0"}
         if self.cfg.get("callback_plugins"):
             env["ANSIBLE_CALLBACK_PLUGINS"] = self.cfg["callback_plugins"]
+        # The pinned collections and roles the role installed (root-owned), and nothing from ~.
+        if self.cfg.get("collections_path"):
+            env["ANSIBLE_COLLECTIONS_PATH"] = self.cfg["collections_path"]
+        if self.cfg.get("roles_path"):
+            env["ANSIBLE_ROLES_PATH"] = f"{os.path.join(self.worktree, 'roles')}:{self.cfg['roles_path']}"
         done = subprocess.run(cmd, cwd=self.worktree, env=env, capture_output=True, text=True)
         # The log stays in private/ (0600) and nothing from ansible goes to the journal. Before it
         # is written, no vault string of 8 or more characters may be in it; one that is (or a vault
@@ -372,6 +411,7 @@ class Runner:
     def converge(self, commit, auto, hold):
         self.remove_worktree()
         self.git("worktree", "add", "--detach", "-q", self.worktree, commit)
+        self.preflight()
         if self.play("syntax", self.command(auto, hold, "--syntax-check")).rc:
             raise Stop("House settings: stopped at the syntax check; nothing changed.")
         check = self.play("check", self.command(auto, hold, "--check"))

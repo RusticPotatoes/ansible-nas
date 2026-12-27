@@ -15,7 +15,7 @@ LOCKCMD ?= flock -n $(NAS_LOCK)
 RUN_STEPS = $(MAKE) --no-print-directory run-steps TAGS="$(TAGS)"
 REMOTE_LOCKCMD = $(if $(filter command line,$(origin LOCKCMD)),$(LOCKCMD),misc/with-nas-lock.sh $(NAS_HOST) $(NAS_LOCK) --)
 
-.PHONY: deploy syntax tags run run-steps run-remote venv t3 builders
+.PHONY: deploy syntax tags run run-steps run-remote venv t3 builders approve
 
 # Where the ansible commands come from: the system's (empty, on the NAS) or the venv's.
 BIN ?=
@@ -45,6 +45,16 @@ run-steps:
 run-remote: venv
 	@test -f $(VAULT_FILE) || { echo "copy the encrypted vault.yml here first: scp nas.home.arpa:ansible-nas/vault.yml ."; exit 1; }
 	$(MAKE) run INVENTORY=inventories/remote.ini VAULT_ARGS="--vault-password-file misc/vault-pass-keychain.sh" BIN=.venv/bin/ LOCKCMD="$(REMOTE_LOCKCMD)"
+
+# Approve the NAS's next change (on the owner's Mac): a signed approved/<UTC stamp> tag on the tip of
+# origin/develop (or COMMIT), pushed alone. KEY is the public key of a key that needs you present
+# (Secretive with Touch ID, a hardware key, or a passphrase key); see misc/approve.sh.
+#   make approve KEY=~/.ssh/nas-apply-signing.pub
+KEY ?= $(APPROVE_KEY)
+COMMIT ?=
+approve:
+	@test -n "$(KEY)" || { echo "usage: make approve KEY=~/.ssh/nas-apply-signing.pub [COMMIT=<sha>]"; exit 1; }
+	APPROVE_KEY="$(KEY)" $(if $(COMMIT),APPROVE_COMMIT="$(COMMIT)") sh misc/approve.sh
 
 # T3 Code remotes: Node.js, the Claude, Codex and Antigravity CLIs and T3 Code's service on every
 # machine in the [t3] group of inventories/t3.ini (git-ignored; see
